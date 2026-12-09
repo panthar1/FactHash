@@ -1,0 +1,6 @@
+name = "FactHashLean"
+version = "0.1.0"
+defaultTargets = ["FactHashLean"]
+
+[[lean_lib]]
+name = "FactHashLean"

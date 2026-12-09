@@ -1,0 +1,11 @@
+FactHash
+Copyright 2011-2026 Bobby Kramer
+
+This product includes software developed by Bobby Kramer.
+
+FactHash was originally released in 2011. The maintained tree is licensed
+under the Apache License, Version 2.0.
+
+The hex-string helper used in the 2011 sources drew on a public ActiveState
+recipe: https://code.activestate.com/recipes/496969-convert-string-to-hex/
+(the current FactHash.py implementation uses Python's binascii instead).

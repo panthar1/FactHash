@@ -1,0 +1,1081 @@
+\documentclass[11pt]{article}
+
+% FactHash — claims for FactHash.py (cryptographer-facing)
+
+\usepackage{amsmath,amssymb,amsthm,url}
+
+\setlength{\textwidth}{6.5in}
+\setlength{\textheight}{9in}
+\setlength{\oddsidemargin}{0in}
+\setlength{\evensidemargin}{0in}
+\setlength{\topmargin}{-0.5in}
+
+\newtheorem{theorem}{Theorem}[section]
+\newtheorem{lemma}[theorem]{Lemma}
+\newtheorem{corollary}[theorem]{Corollary}
+\newtheorem{definition}[theorem]{Definition}
+\newtheorem{remark}[theorem]{Remark}
+
+\title{\textbf{Unique Preimages of the FactHash Keystream}\\
+\large Combinatorial claims for \texttt{FactHash.py}, up to the final XOR step}
+\author{Bobby Kramer}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent
+FactHash turns a message into a large padded integer \(N\), writes \(N\) in
+the factorial number system (factoradic digits \(0\le c_k\le k\)), mixes those
+digits with the message seed through UniqueVal multipliers into an integer
+keystream \(\kappa\), and publishes the digest \(H=\kappa\oplus T\), where
+\(T\) is the message tiled to the width of \(\kappa\) (the 2011 XOR combiner).
+What sets it apart from typical cryptographic hashes is a
+\textbf{fixed-length block input} whose size \(B\) is itself
+\textbf{variable}---any security amount you want (default \(256\) bytes
+after padding)---with a \textbf{variable-length output digest} (the width of
+\(\kappa\), not a truncated fixed-width tag).
+
+\textbf{Scope.}  Every proof in this paper is about the keystream \(\kappa\)
+and is valid as stated.  The final step, the XOR with the tiled message, is
+\emph{not} proved to preserve injectivity for general \(B\);
+Section~\ref{sec:xor} records what is proved about it (the exact collision
+condition; leading-period and period-modulus force lemmas; parity and
+family sieves; injectivity on \(\mathcal{M}_2\) and \(\mathcal{M}_3\)) and
+the heuristic / computational evidence that it does not collide.  Leading
+two periods of a same-width collision are a truncated-hash birthday, not an
+algebraic impossibility; residual width after Top2 still looks
+birthday-hard (expected \(\sim2^{-33}\) pairs at \(B=4\)).
+
+We analyse the single-block map in \texttt{FactHash.py}.  Proved: injective
+length-prefixed padding; factoradic / UniqueVal lemmas; at most one seed
+\(n_0\) given a fixed UniqueVal list (\(P>2m\)); the congruence
+\(\kappa\equiv 2n_0+S_m-1\pmod{m+1}\) and same-\(m\) seed spacing;
+\textbf{one-to-one injectivity of \(\kappa\) on every single-block domain
+\(\mathcal{M}_B\)} by an analytic case split (same-\(m\) plus cross-\(m\)
+Lemma~28 for all \(B\))---no domain exhaustion required.
+
+\textbf{Inversion cost (proved).}
+Under that injectivity, recovering \(M\) from \(\kappa\) by black-box oracle
+search, or by enumerating valid factoradic coefficient lists, requires
+exactly \(|\mathcal{M}_B|\) candidates in the worst case---equal to message
+brute force, hence at least as expensive.  Unrestricted length-\(m\)
+factoradic enum is \(\ge|\mathcal{M}_B|\) whenever \(m\) covers the pad image
+(Corollary~\ref{cor:at-least-brute}).  Injectivity alone does \emph{not}
+prove this; the cost theorems combine injectivity with the pad/factoradic
+bijection and the oracle lower bound.
+
+\textbf{Not claimed:} injectivity of the published digest \(H\) on every
+\(\mathcal{M}_B\) (Section~\ref{sec:xor}); that \emph{every} algorithm
+(including an algebraic solver that never enumerates \(\mathcal{M}_B\)) needs
+\(\ge|\mathcal{M}_B|\) time.  Such a shortcut exists for bare \(\kappa\) (a
+modular/CRT attack), which is why the XOR step is there.  Section~\ref{sec:injection}
+gives a human-readable proof of the one-to-one property; details and seals live
+in \texttt{injectivity-attempt.md} and
+\texttt{proofs/run\_injectivity\_proof.py}.
+Lean citations appear on each formalized claim
+(\texttt{lean/}, axiom audit \texttt{Axioms.lean}).
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+\section{Model}
+\label{sec:claim}
+
+Fix \(B\ge 1\) and \(\mathcal{M}_B=\{M:|M|\le B\text{ bytes}\}\).
+
+\begin{definition}
+\(H_B\) is injective on \(\mathcal{M}\) if
+\(H_B(M_1)=H_B(M_2)\Rightarrow M_1=M_2\).
+\end{definition}
+
+\begin{definition}
+A black-box preimage adversary queries \(H_B\) (or \(\kappa\)) as an oracle only.
+\end{definition}
+
+\begin{theorem}[Black-box cost]
+\label{thm:brute}
+If \(\kappa\) is injective on finite \(\mathcal{M}\) and \(h=\kappa(M)\), every
+correct black-box recovery needs \(|\mathcal{M}|\) queries in the worst case.
+That is necessary and optimal in the oracle model: no injective hash can force
+more than brute force against a black-box adversary.
+Lean: \texttt{exhaustive\_needed\_for\_guaranteed\_recovery},
+\texttt{exhaustive\_recovers}, \texttt{bruteForce\_finds\_unique}
+(\texttt{Preimage.lean}); if a complete image list is nodup,
+\texttt{injective\_on\_mem\_of\_nodup\_image} (\texttt{Evidence.lean}).
+\end{theorem}
+
+The injectivity proved in this paper is for \(\kappa\).  The same theorem
+applies to the published digest \(H_B=\kappa\oplus T\) on any domain where
+\(H_B\) is injective; that is proved for \(\mathcal{M}_2\) and open in general
+(Section~\ref{sec:xor}).
+
+\section{Construction}
+\label{sec:build}
+
+FactHash is a factorial (factoradic) mixer with a \textbf{fixed-length block
+input} (block size \(B\) freely chosen for the desired security level) and a
+\textbf{variable-length output digest}---the design contrast with SHA-2 /
+SHA-3 style hashes (which emit a fixed-width truncated tag).
+\(B=\texttt{BLOCK\_SIZE\_BYTES}\) is the tunable parameter (default
+\(256\)); once set, every single-block message is padded to that width.
+The published digest is the keystream \(\kappa\) XORed with the tiled message
+(bit length grows with the Horner mix), not a cut to \(B\) bytes or any other
+fixed output size.
+
+From message \(M\) of length \(L\), form seed \(n_0=\mathrm{int}(M)\) and the
+injective pad
+\[
+  N=L\cdot 256^{B}+\mathrm{body}
+\]
+(\(\mathrm{body}=\) left-aligned \(B\) bytes; empty uses \(0\mathrm{x}80\) marker).
+Expand \(N\) in the factorial number system,
+\[
+  N=\sum_{k=1}^{m} c_k\,k!,\qquad 0\le c_k\le k
+\]
+(\(m=\max\{k:k!\le N\}\)), set UniqueVal multipliers \(u_k=(m+1)c_k+k+1\), and
+Horner-mix with the seed:
+\[
+  M_m=n_0,\quad M_{k-1}=M_k\cdot u_k+1,\quad
+  \kappa=M_0-(2 n_0 m+1)
+\]
+(\(\kappa=-(\ell+1)\) when \(m=0\), \(\ell=\) hex length of the message
+encoding).  The published digest is
+\[
+  H=\kappa\oplus T,
+\]
+where \(T\) is the \(2L\)-hex-digit message repeated from the left and cut to
+the hex width of \(\kappa\) (\(T=0\) for the empty message).
+\texttt{digest\_inj\_iff\_kappa\_inj} (\texttt{Digest.lean}) covers only a
+\emph{constant} mask; since \(T\) depends on the message, injectivity of
+\(H\) does not follow from injectivity of \(\kappa\).  Sections~\ref{sec:pad}
+through~\ref{sec:injection} are about \(\kappa\); Section~\ref{sec:xor} is
+about \(H\).
+
+\begin{equation}
+\label{eq:flow}
+  M
+  \xrightarrow{}
+  (n_0,N)
+  \xrightarrow{\text{factoradic}}
+  (c_k)
+  \xrightarrow{U}
+  (u_k)
+  \xrightarrow{\mathrm{Horner}}
+  \kappa
+  \xrightarrow{\;\oplus\,T\;}
+  H(M).
+\end{equation}
+
+With \(P=\prod u_k\) and Horner constant \(Q\),
+\begin{equation}
+\label{eq:kappa}
+  \kappa=n_0(P-2m)+(Q-1)\qquad(m\ge 1).
+\end{equation}
+
+\section{Padding}
+\label{sec:pad}
+
+\begin{theorem}[Injective block padding]
+\label{thm:pad}
+If \(0\le\mathrm{body}_i<256^{B}\), then
+\(L_1\cdot 256^{B}+\mathrm{body}_1=L_2\cdot 256^{B}+\mathrm{body}_2\) implies
+\(L_1=L_2\) and \(\mathrm{body}_1=\mathrm{body}_2\).
+\end{theorem}
+
+\begin{proof}
+\(\mathrm{body}=N\bmod 256^{B}\), \(L=\lfloor N/256^{B}\rfloor\).
+Lean: \texttt{padBlock\_injective}, \texttt{padBlock\_mod},
+\texttt{padBlock\_div} (\texttt{Pad.lean}).
+\end{proof}
+
+\begin{remark}[Credit]
+Length-inclusive / injective padding is classical in the Merkle--Damg{\aa}rd
+framework (Ralph Merkle; Ivan Damg{\aa}rd).  That padding must be injective
+(else the hash collides independently of the compression function), and the
+broader characterization of collision-preserving MD padding rules (including
+that injectivity is a basic requirement, with suffix-freeness the right
+strengthening for classical MD), is due to \textbf{Mridul Nandi},
+IACR ePrint~2009/325 / ACISP~2009
+(\url{https://eprint.iacr.org/2009/325}).
+FactHash's \(N=L\cdot 256^{B}+\mathrm{body}\) is an instance of that
+length-prefix idea (not a claim of novelty over Nandi / MD).
+See also the usual MD length-padding discussion
+(\url{https://crypto.stackexchange.com/q/1427}).
+\end{remark}
+
+\begin{remark}
+Any \(L\ge 1\) yields \(N\ge 256^{B}\), so short messages are not pushed into
+a tiny initial segment of \(\mathbb{N}\).
+\end{remark}
+
+\section{Algebraic lemmas}
+\label{sec:alg}
+
+\begin{lemma}[Factoradic]
+\label{lem:fac}
+Every \(n\ge 0\) has a unique expansion \(n=\sum c_k k!\) with \(0\le c_k\le k\).
+Lean: \texttt{factoradic\_unique} (\texttt{Factoradic.lean}); supporting
+\texttt{evalDigits\_lt}, \texttt{sumJMulFac\_eq\_pred}.
+\end{lemma}
+
+\begin{theorem}[Greedy coefficient cost]
+\label{thm:fac-ops}
+Let \(m=\max\{k:k!\le N\}\) (with \(m=0\) if \(N=0\)).  Given a table of
+factorials \(1!,\ldots,m!\), the greedy algorithm
+\[
+  c_k=\Big\lfloor\frac{r_k}{k!}\Big\rfloor,\qquad
+  r_{k-1}=r_k-c_k\cdot k!\qquad(k=m,\ldots,1),\quad r_m=N
+\]
+computes all digits \((c_m,\ldots,c_1)\) using exactly
+\[
+  m\text{ integer divisions}\quad\text{and}\quad m\text{ multiplications}
+\]
+(plus \(m\) subtractions).  Finding \(m\) by binary search on the table uses
+\(O(\log m)\) comparisons and no extra multiplications.
+\end{theorem}
+
+\begin{proof}
+Each of the \(m\) loop iterations performs one division \(r_k\div k!\) and one
+product \(c_k\cdot k!\).  Correctness / uniqueness: Lemma~\ref{lem:fac}
+(\texttt{factoradic\_unique}).  Matches \texttt{factoradic\_coefficients} in
+\texttt{FactHash.py}.  (Operation count itself is not a Lean theorem.)
+\end{proof}
+
+\begin{remark}[Scale at \(B=256\)]
+For padded \(N\sim 2^{2048}\), one has \(m\approx 300\) (since
+\(300!\approx 2^{2048}\)).  So extracting the coefficients of a
+\emph{known} \(N\) costs about \(300\) divisions and \(300\) multiplications
+on \(O(2048)\)-bit integers---polynomial / negligible---not a search.
+Recovering those coefficients from \(\kappa\) alone is a different problem
+(Corollary~\ref{cor:at-least-brute}).
+\end{remark}
+
+\begin{lemma}[UniqueVal]
+\label{lem:U}
+\(U(x,y,a)=(a+1)x+y+1\) is injective on
+\(\{0,\ldots,a\}\times\{1,\ldots,a\}\).
+Lean: \texttt{uniqueVal\_injective} (\texttt{UniqueVal.lean}).
+\end{lemma}
+
+\begin{theorem}[Same UniqueVal list]
+\label{thm:sameU}
+Fix \((u_m,\ldots,u_1)\) with \(P>2m\) and \(Q\ge 1\).  Equal \(\kappa\) in
+\eqref{eq:kappa} implies equal \(n_0\).
+\end{theorem}
+
+\begin{proof}
+\((n_1-n_2)(P-2m)=0\).
+Lean: \texttt{atMostOne\_n0\_per\_fibre}, \texttt{kappaFull\_inj\_on\_fibre},
+\texttt{kappaNat\_inj}, \texttt{kappaNat\_inj\_of\_gap} (\texttt{Mix.lean}).
+\end{proof}
+
+\begin{corollary}
+\label{cor:bound}
+\(|\kappa^{-1}(h)|\le(\#\text{ of distinct UniqueVal lists that hit }h)\).
+Lean: \texttt{atMostOne\_preimage} (\texttt{Preimage.lean}).
+\end{corollary}
+
+\section{Same-\(m\) residue and spacing}
+\label{sec:congruence}
+
+Write \(S_m=\sum_{j=1}^{m}j!\).  The next two statements constrain collisions
+\emph{across} different UniqueVal lists that share the same factoradic length
+\(m\); they do not close full injectivity.
+
+\begin{theorem}[Residue independent of coefficients]
+\label{thm:kappa-mod}
+For every valid UniqueVal list of length \(m\ge 1\),
+\[
+  \kappa\equiv 2n_0+S_m-1\pmod{m+1}.
+\]
+In particular the residue does not depend on \((c_m,\ldots,c_1)\).
+\end{theorem}
+
+\begin{proof}
+Let \(a=m+1\).  The leading multiplier is
+\(U_m=a\,c_m+m+1=a(c_m+1)\), so \(a\mid P\).  Also
+\(U_k\equiv k+1\pmod{a}\).  Horner for \(Q\) starts at \(0\cdot U_m+1=1\),
+hence
+\[
+  Q\equiv\sum_{j=1}^{m}j!=S_m\pmod{a}.
+\]
+Since \(m\equiv-1\pmod{a}\),
+\[
+  \kappa=n_0(P-2m)+(Q-1)
+  \equiv -2mn_0+S_m-1
+  \equiv 2n_0+S_m-1\pmod{a}.
+\]
+Lean: \texttt{kappa\_mod\_succ\_m},
+\texttt{kappa\_mod\_succ\_m\_independent\_of\_digits},
+\texttt{mixQ\_mod\_succ\_m} (\texttt{KappaCongruence.lean}).
+\end{proof}
+
+\begin{corollary}[Same-\(m\) seed spacing]
+\label{cor:spacing}
+If two messages with the same factoradic length \(m\) collide under
+\(\kappa\), then
+\[
+  \frac{m+1}{\gcd(2,m+1)}\;\Bigm|\;(n_0-n_0').
+\]
+Consequently \(\kappa\) separates any two same-\(m\) seeds with
+\(0<|n_0-n_0'|<d_m\), where \(d_m=(m+1)/\gcd(2,m+1)\).
+\end{corollary}
+
+\begin{proof}
+Equate residues from Theorem~\ref{thm:kappa-mod}.
+Lean: \texttt{same\_m\_collision\_seed\_spacing}
+(\texttt{KappaCongruence.lean}).
+\end{proof}
+
+\begin{remark}[C8 coupling]
+On nonempty single-block messages the pad is coupled to the seed:
+\(N=L\cdot 256^{B}+n_0\cdot 256^{B-L}\).  Fixed-\(L\) same-\(m\) collisions
+must therefore jump by at least \(d_m\) seed steps (and by a multiple of
+\(256^{B-L}d_m\) in padded space).  This is necessary, not sufficient.
+\end{remark}
+
+\begin{remark}[Why naive arguments fail]
+Fixed-length monotonicity of \(n_0\mapsto\kappa\) is false (factoradic carries
+can crash \(P\)).  Numerical hulls of distinct length classes interleave on
+the abstract orthotope.  An unspecified affine coupling \(n_0=N-C\) is
+\emph{not} enough: there is an exact collision for offset \(C=74\), \(m=4\),
+which is \textbf{not} a FactHash collision (C8 never uses that lattice) but
+kills coupling-only shortcuts.  The proof in Section~\ref{sec:injection}
+uses the genuine C8 lattice throughout.  Details:
+\texttt{proofs/injectivity-attempt.md}.
+\end{remark}
+
+\begin{remark}[Affine \(C^\star\) on C8]
+\label{rem:cstar}
+On the affine line \(n=N-C\) (including \(L=B\)), same-\(c_m\) adjacent
+Hamming-2 collisions are excluded when \(a=m+1\) is prime (research note
+Theorem~23).  For composite \(a\), Face~2 admits abstract affine collisions
+(note Lemma~23E) but every such \(C^\star\) is negative, hence never C8
+(note Lemma~23F).  These facts feed the same-\(m\) half of
+Section~\ref{sec:injection}.
+\end{remark}
+
+\begin{remark}[Geometry / tori: what helps and what does not]
+\label{rem:geom}
+Same-\(m\) digits live on the orthotope
+\(X_m=\prod_{k=1}^{m}\{0,\ldots,k\}\).
+Theorem~\ref{thm:kappa-mod} says that for fixed seed \(n_0\), the map
+\(X_m\to\mathbb{Z}/(m+1)\mathbb{Z}\) given by \(\kappa\bmod(m+1)\) is
+\textbf{constant} (digit-blind).  So the natural
+\((m+1)\)-torus / CRT on that modulus cannot separate fibres; any last step
+needs a digit-dependent invariant or the C8 lattice constraint.
+
+Locally the geometry is rigid: for \(n_0\ge 1\), \(\kappa\) is strictly
+increasing along every orthotope edge (single-digit increments).
+Lean (leading-digit edge): \texttt{Orthotope.lean} (depends on
+\texttt{KappaCongruence.lean}; not yet on the default
+\texttt{FactHashLean.lean} import path).  Globally on the abstract
+orthotope it is \emph{not} injective at fixed seed---e.g.\ at \(m=5\),
+\(n_0=1\), the digit vectors \((1,3,0,0,1)\) and \((2,0,1,2,0)\) both give
+\(\kappa=28822\).  Those pairs are not C8-coupled;
+Section~\ref{sec:injection} shows the powers-of-\(256\) lattice forbids
+all such compensating collisions.  See \texttt{injectivity-attempt.md}.
+\end{remark}
+
+\begin{theorem}[Conditional \(\le B+1\)]
+\label{thm:stratum}
+If \(\kappa\) is injective on each \(S_L=\{M:|M|=L\}\) for \(L=0,\ldots,B\),
+then \(|\kappa^{-1}(h)\cap\mathcal{M}_B|\le B+1\).
+Lean: \texttt{conditional\_multiplicity\_le\_B\_plus\_one},
+\texttt{conditional\_multiplicity\_le\_of\_stratum\_inj},
+\texttt{kappaFull\_conditional\_bound} (\texttt{Bound.lean}).
+\end{theorem}
+
+\begin{remark}
+Theorem~\ref{thm:sameU} handles shared multiplier lists;
+Theorem~\ref{thm:kappa-mod} / Corollary~\ref{cor:spacing} constrain
+same-\(m\) cross-list collisions.  Distinct padded \(N\) (including
+\(m\neq m'\)) are settled for every \(B\) in Section~\ref{sec:injection}.
+\end{remark}
+
+\section{Optional machine checks}
+\label{sec:exh}
+
+Injectivity on every \(\mathcal{M}_B\) is Theorem~\ref{thm:injection}; it does
+\textbf{not} rely on enumerating any \(\mathcal{M}_B\).  If one nevertheless
+enumerates a complete single-block domain, its size is exact:
+\begin{equation}
+\label{eq:MB-size}
+  |\mathcal{M}_B|
+  =\sum_{L=0}^{B}256^{L}
+  =\frac{256^{B+1}-1}{255}.
+\end{equation}
+In particular
+\[
+  |\mathcal{M}_1|=257,\qquad
+  |\mathcal{M}_2|=65\,793,\qquad
+  |\mathcal{M}_3|=16\,843\,009,\qquad
+  |\mathcal{M}_4|=4\,311\,810\,305.
+\]
+Tiny complete checks in \texttt{FactHash\_Tests.py} are optional
+corroboration only.
+Lean: \texttt{domainSize};
+\texttt{exhaustiveDomainSize\_B1\_decimal} (\(257\));
+\texttt{exhaustiveDomainSize\_B2\_decimal} (\(65\,793\));
+\texttt{exhaustiveDomainSize\_B3\_decimal} (\(16\,843\,009\));
+\texttt{domainSize\_B4} (\(4\,311\,810\,305\))
+(\texttt{Evidence.lean}).
+
+\section{Inversion cost: coefficients vs brute force}
+\label{sec:ow-cost}
+
+One-wayness is not proved here.  What \emph{is} proved is how the work
+splits if an attacker tries to invert \(\kappa\) by recovering the
+factoradic data first.
+
+\begin{theorem}[Seed from multipliers is cheap]
+\label{thm:n0-cheap}
+Fix a UniqueVal list with \(P=\prod u_k\neq 2m\).  From
+\(\kappa=n_0(P-2m)+(Q-1)\) one recovers
+\[
+  n_0=\frac{\kappa-(Q-1)}{P-2m}
+\]
+in \(O(1)\) arithmetic on integers of size \(O(|\kappa|)\).  No search.
+\end{theorem}
+
+\begin{proof}
+Immediate from \eqref{eq:kappa}; uniqueness of that \(n_0\) is
+Theorem~\ref{thm:sameU} when \(P>2m\).
+Lean: uniqueness \texttt{atMostOne\_n0\_per\_fibre} /
+\texttt{kappaNat\_inj} (\texttt{Mix.lean}); the \(O(1)\) arithmetic itself
+is not a separate Lean theorem.
+\end{proof}
+
+So the only search is for the coefficient / UniqueVal list (equivalently
+for the padded integer \(N\)).
+
+\begin{theorem}[Valid coefficient search \(=\) message brute force]
+\label{thm:coeff-eq-brute}
+The map
+\[
+  M\;\longmapsto\;
+  (c_m,\ldots,c_1)
+  =\mathrm{factoradic}(N(M))
+\]
+is a bijection between \(\mathcal{M}_B\) and the set of factoradic digit
+tuples arising from injective pads.  Hence enumerating those tuples has
+cardinality \(|\mathcal{M}_B|\), same as enumerating messages.
+\end{theorem}
+
+\begin{proof}
+Pad \(M\mapsto N\) is injective (Theorem~\ref{thm:pad},
+\texttt{padBlock\_injective}); factoradic digits of \(N\) are unique
+(Lemma~\ref{lem:fac}, \texttt{factoradic\_unique}); every such \(N\) recovers
+\((L,\mathrm{body})\) and thus \(M\).
+\end{proof}
+
+\begin{corollary}[Coeff / black-box cost \(\ge\) brute force]
+\label{cor:at-least-brute}
+Assume \(\kappa\) is injective on \(\mathcal{M}_B\).  Then:
+\begin{enumerate}
+\item \textbf{Black-box} preimage search costs exactly \(|\mathcal{M}_B|\)
+  in the worst case (Theorem~\ref{thm:brute})---equal to message brute force,
+  hence \(\ge\) brute force.
+\item \textbf{Valid coefficient} enumeration has size \(|\mathcal{M}_B|\)
+  (Theorem~\ref{thm:coeff-eq-brute}); after a hit, \(n_0\) is \(O(1)\)
+  (Theorem~\ref{thm:n0-cheap}).  Total search size equals brute force,
+  hence \(\ge\) brute force.
+\item \textbf{Unrestricted} length-\(m\) factoradic strings:
+  \((m+1)!\) candidates.  Whenever \(m!\) meets or exceeds the pad image,
+  \((m+1)!\ge|\mathcal{M}_B|\), so that search is \(\ge\) brute force
+  (strictly larger for typical \(m\)).
+\end{enumerate}
+In all three attack classes, inversion is \emph{at least as expensive} as
+brute-forcing \(\mathcal{M}_B\); for (1)--(2) it is exactly equally expensive
+in search cardinality.
+Lean for (1): \texttt{exhaustive\_needed\_for\_guaranteed\_recovery}
+(\texttt{Preimage.lean}); for the fibre after a hit:
+\texttt{atMostOne\_n0\_per\_fibre} (\texttt{Mix.lean}).
+\end{corollary}
+
+\begin{remark}[Scope: what ``at least brute force'' means]
+Corollary~\ref{cor:at-least-brute} is the computational-resource claim for
+inverting \(\kappa\) back to \(M\) \emph{inside the listed attack models}:
+oracle queries, valid-coefficient search, and unrestricted factoradic
+enum.  In those models the cost is \(\ge|\mathcal{M}_B|\) (equal for
+black-box and valid-coeff).  Injectivity is used as a hypothesis; it does
+not by itself yield a runtime lower bound against arbitrary code.  In
+particular the corollary does \textbf{not} rule out an algebraic
+\(o(|\mathcal{M}_B|)\) inverter that never enumerates messages or
+coefficient lists.  Such an inverter exists for bare \(\kappa\): the
+modular (CRT) attack of Section~\ref{sec:xor}.  These statements are also
+about an attacker who holds \(\kappa\); the published digest is
+\(H=\kappa\oplus T\), and stripping \(T\) requires the message itself.
+\end{remark}
+
+\subsection{Store the digest in four times the input bit length}
+\label{sec:range}
+
+A full-length input is \(8B\) bits.  Allocate \(32B\) bits for the digest,
+four times the input.  That covers every block size.  Three times the
+input is only the limit the length approaches for large blocks, and it
+overflows on short ones: an \(8\)-bit block reaches \(29\) bits, and a
+\(32\)-bit block reaches \(113\).
+
+Lean: \texttt{expansion\_ratio\_within} (\texttt{Expansion.lean}) proves
+the limit.  For every integer \(t\ge 1\), past an explicit block size, the
+envelope is at most \(24B+8B/t\) bits, within \(1/t\) of three times the
+input.  The block size in that statement is far past any implementation,
+so the allocation that covers every block is the factor of four.
+
+\section{One-to-one injectivity of \(\kappa\) on \(\mathcal{M}_B\)}
+\label{sec:injection}
+
+This section proves that the FactHash keystream \(\kappa\) has unique
+preimages on every single-block domain: if two messages of length at most
+\(B\) produce the same \(\kappa\), they are the same message.  It does
+\emph{not} cover the final XOR with the tiled message; for the published
+digest \(H=\kappa\oplus T\) see Section~\ref{sec:xor}.  The argument is a case
+split on the C8 lattice.  Full
+algebraic detail, Lean markers, and runnable seals are in
+\texttt{injectivity-attempt.md}, \texttt{CStarInjectivity.lean}, and
+\texttt{proofs/run\_injectivity\_proof.py}.
+
+\begin{theorem}[$\kappa$ is injective on $\mathcal{M}_B$]
+\label{thm:injection}
+For every block size \(B\ge 1\), the map \(M\mapsto\kappa(M)\) is injective on
+\(\mathcal{M}_B=\{M:|M|\le B\}\).
+Lean package markers: \texttt{kappa\_injectivity\_structure},
+\texttt{kappa\_injectivity\_closed\_marker},
+\texttt{kappa\_sameM\_closed}, \texttt{kappa\_crossM\_closed}
+(\texttt{CStarInjectivity.lean}); pointer
+\texttt{evidence\_points\_at\_injectivity\_claim} (\texttt{Evidence.lean}).
+\end{theorem}
+
+\begin{proof}[Human-readable proof]
+Write each nonempty message through the C8 pad
+\[
+  N=L\cdot 256^{B}+n\cdot 256^{B-L},\qquad
+  0\le n<256^{L},\quad 1\le L\le B,
+\]
+and let \(m\) be the factoradic length of \(N\) (the chamber of \(N\)).
+The empty message is a single fixed \(N\); it cannot collide with a nonempty
+pad because pads of nonempty messages are at least \(256^{B}\).  So it is
+enough to show: if two C8 points give the same \(\kappa\), they are the same
+point.  Padding is injective (Theorem~\ref{thm:pad},
+\texttt{padBlock\_injective}), so equal pads mean equal messages.
+
+The argument is only \textbf{four branches} (research note,
+``Simplified architecture''; Lean:
+\texttt{kappa\_injectivity\_structure}).  Assume \(m\le m'\).
+
+\paragraph{Geometry --- at most two factorials; never \(m'\ge m+3\).}
+The pad range \(M_B=[256^{B},(B+1)256^{B})\) holds at most two factorials
+(Stirling: \((m_0+2)(m_0+3)>B+1\) for the chamber \(m_0\) of \(256^{B}\);
+small \(m_0\) by direct check).  A fixed length class has endpoint ratio
+\(\le 2\), while consecutive factorials jump by \(\ge 6\), so it meets at
+most one factorial threshold (Lemma~7).
+Lean: \texttt{length\_class\_endpoint\_ratio\_le\_2},
+\texttt{fact\_step\_gt\_length\_ratio},
+\texttt{length\_class\_at\_most\_one\_fact\_boundary},
+\texttt{simplified\_no\_gap\_ge\_3\_in\_length\_class},
+\texttt{at\_most\_two\_shape} (\texttt{CStarInjectivity.lean}).
+Thus the only possible cross-\(m\) gaps are \(m'=m+1\) or (when two
+factorials sit in \(M_B\)) \(m'=m+2\).
+
+\paragraph{Case A --- same chamber \(m=m'\).}
+A same-\(m\) collision must obey seed spacing
+(Corollary~\ref{cor:spacing}, \texttt{same\_m\_collision\_seed\_spacing}),
+reverse UniqueVal product order, and match the note's \(\Phi\)-identity.
+Every Hamming pattern is closed: top-two (Theorem~18D;
+Lean \texttt{CStarTopTwo.lean}, e.g.\ \texttt{topTwo\_head\_expand},
+\texttt{v2\_c8Head\_ge\_8\_B*}); Hamming-2 (Theorems~19--23;
+\texttt{CStarBasic} / \texttt{CStarND} / \texttt{CStarH2}, e.g.\
+\texttt{unitPackModForm\_ne\_zero}, \texttt{cGap\_*}, \texttt{nd5\_*});
+Hamming-3 (Lemma~26; \texttt{CStarH3Top}, \texttt{CStarH3Deep},
+\texttt{CStarPort}); Hamming-\(\ge 4\) (Lemma~27;
+\texttt{CStarH4.lean}, e.g.\ \texttt{oddFact\_beats\_budget\_*},
+\texttt{ndH4a\_band}).  Package: \texttt{kappa\_sameM\_closed}.
+
+\paragraph{Case B --- \(m'=m+1\).}
+Same-\(L\) two-chamber collisions are Lemma~28 (floor \(T\)-lift,
+\(L\)-divisibility, 2-adic skips, top-digit face, floor-2 \(W\)-knife,
+seed \(G_0\), double-face CRT).
+Lean samples: \texttt{CStarCrossM.lean}
+(\texttt{crossM\_boundary\_id} also in \texttt{CStarInjectivity};
+\texttt{crossM\_Ldiv\_*}, \texttt{crossM\_tlift\_*},
+\texttt{crossM\_topFace\_*}, \texttt{crossM\_doubleFace\_*},
+\texttt{crossM\_ndx\_*}, \texttt{crossM\_c1lock\_*},
+\texttt{crossM\_allB\_abutting\_odd10}, \texttt{crossM\_gap2\_closed}).
+Across lengths, exact abutting \((m+1)!=(L+1)256^{B}\) is vacuous for every
+\(B\ge 1\) (\(v_2(n!)=8B\) forces \(n>8B\), then
+\(\mathrm{odd}(n!)>B+1\));
+Lean: \texttt{abutting\_odd10\_beats},
+\texttt{abutting\_odd10\_beats\_le\_14173}, \texttt{oddFact\_10\_eq}.
+Soft abutting is same-\(L\); non-abutting hard pairs miss the \(G_0\)-window.
+
+\paragraph{Case C --- \(m'=m+2\) (gap-2 spine).}
+Only three facts: (i)~seeds are tiny, \(n,n'=O(m)\); (ii)~linear
+\(n\)-solutions are spaced by \(A'/\gcd(A,A')\ge(m+1)!/O(m^3)\gg O(m)\)
+(Lean: \texttt{gap2\_fact\_beats\_succ\_pow4}, i.e.\
+\((m+1)!>(m+1)^4\)); (iii)~at most one candidate, and the near tries
+\(n'=0,1\) fail remainders.
+Lean: \texttt{gap2\_spine}, \texttt{gap2\_elim\_pos},
+\texttt{crossM\_boundary\_id} (\texttt{CStarInjectivity.lean}).
+Floor-\(2\) / low-floor faces use the same package.  Hence no gap-2
+collision.
+
+In all cases \(\kappa(M_1)=\kappa(M_2)\) forces \(M_1=M_2\).
+\end{proof}
+
+\begin{remark}[References for the case split]
+Same-\(m\): research note Theorems~18D, 19--23 and Lemmas~23--27
+(\texttt{CStarTopTwo}, \texttt{CStarH2}--\texttt{CStarH4};
+\texttt{kappa\_sameM\_closed}).
+Cross-\(m\): Lemma~28 (\texttt{CStarCrossM}, \texttt{CStarInjectivity};
+\texttt{gap2\_spine}, \texttt{kappa\_crossM\_closed}); seals
+\texttt{\_seal\_cross\_m\_*.py}, especially
+\texttt{\_seal\_cross\_m\_allB.py} and \texttt{\_seal\_cross\_m\_gap2.py}.
+Runnable driver: \texttt{py -3 proofs/run\_injectivity\_proof.py}.
+Axiom bar: \texttt{lake env lean Axioms.lean} (only
+\texttt{propext} / \texttt{Quot.sound} / \texttt{Classical.choice}).
+\end{remark}
+
+\begin{corollary}[Black-box cost on every $\mathcal{M}_B$]
+\label{cor:bb-allB}
+By Theorems~\ref{thm:injection} and~\ref{thm:brute}, worst-case black-box
+preimage search on \(\mathcal{M}_B\) costs exactly \(|\mathcal{M}_B|\)
+queries---necessary and optimal in the oracle model.
+Lean: \texttt{exhaustive\_needed\_for\_guaranteed\_recovery}
+(\texttt{Preimage.lean}).
+\end{corollary}
+
+\begin{remark}[Published digest]
+This corollary is for a \(\kappa\) oracle.  The argument uses only
+injectivity of the oracle, so for \(H=\kappa\oplus T\) it holds wherever
+\(H\) is injective: proved on \(\mathcal{M}_2\) and \(\mathcal{M}_3\),
+conjectured (not proved) for general \(B\) (Section~\ref{sec:xor}).
+\end{remark}
+
+\section{Status}
+\label{sec:status}
+
+Padding (\texttt{padBlock\_injective}), same-list uniqueness
+(\texttt{atMostOne\_n0\_per\_fibre}), the same-\(m\) congruence / spacing
+lemmas (\texttt{kappa\_mod\_succ\_m}, \texttt{same\_m\_collision\_seed\_spacing}),
+and \textbf{full \(\kappa\)-injectivity on every \(\mathcal{M}_B\)}
+(Theorem~\ref{thm:injection}; Lean
+\texttt{kappa\_injectivity\_closed\_marker}) stand.
+\textbf{Computational inversion resources:} black-box and valid-coeff recovery
+of \(M\) from \(\kappa\) cost exactly \(|\mathcal{M}_B|\)---equal to (hence
+at least) message brute force; unrestricted coeff enum is \(\ge|\mathcal{M}_B|\)
+(Corollary~\ref{cor:at-least-brute}; Lean
+\texttt{exhaustive\_needed\_for\_guaranteed\_recovery}).  That is the proved
+``as hard as brute force'' statement for those attack models.  Bare
+\(\kappa\) has an algebraic shortcut outside them (the modular attack), so
+full asymptotic one-wayness is not claimed.
+
+\textbf{Everything above is proved up to the final XOR step.}  For
+\(H=\kappa\oplus T\) we prove the exact collision condition, leading-period
+and period-modulus force lemmas, parity / family sieves, and injectivity on
+\(\mathcal{M}_2\) and \(\mathcal{M}_3\).  Injectivity on every \(\mathcal{M}_B\)
+is \textbf{open}; Section~\ref{sec:xor} records the truncated-birthday reading
+of Top2 and the residual counting evidence.
+
+\section{Summary}
+
+\begin{center}
+\begin{tabular}{llp{0.36\textwidth}}
+\hline
+Claim & Status & Lean \\
+\hline
+Injective pad \(N=L\cdot 256^{B}+\mathrm{body}\) &
+  \textbf{Proved} & \texttt{padBlock\_injective} (\texttt{Pad}) \\
+Digest \(H=\kappa\oplus T\) (tiled message) &
+  \textbf{Implementation} & \texttt{XorFinite.digest} matches \texttt{FactHash.py} \\
+Factoradic uniqueness &
+  \textbf{Proved} & \texttt{factoradic\_unique} (\texttt{Factoradic}) \\
+UniqueVal injectivity &
+  \textbf{Proved} & \texttt{uniqueVal\_injective} (\texttt{UniqueVal}) \\
+\(\le 1\) seed per UniqueVal list &
+  \textbf{Proved} & \texttt{atMostOne\_n0\_per\_fibre} (\texttt{Mix}) \\
+\(\kappa\equiv 2n_0+S_m-1\pmod{m+1}\) &
+  \textbf{Proved} & \texttt{kappa\_mod\_succ\_m} (\texttt{KappaCongruence}) \\
+Same-\(m\) seed spacing &
+  \textbf{Proved} & \texttt{same\_m\_collision\_seed\_spacing} \\
+Given \(U\)-list, \(n_0\) from \(\kappa\) is \(O(1)\) &
+  \textbf{Proved} & uniqueness via \texttt{Mix}; arith.\ not Lean \\
+Greedy factoradic: \(m\) div + \(m\) mul &
+  \textbf{Proved} & no Lean (matches \texttt{FactHash.py}) \\
+Valid coeff search \(=|\mathcal{M}_B|\) &
+  \textbf{Proved} & pad \(+\) \texttt{factoradic\_unique} \\
+Black-box / valid-coeff \(\ge\) brute force &
+  \textbf{Proved} & \texttt{exhaustive\_needed\_\ldots} (\texttt{Preimage}) \\
+Unrestricted coeff enum \(\ge|\mathcal{M}_B|\) &
+  \textbf{Proved} & Cor.~\ref{cor:at-least-brute}(3); no Lean \\
+\(|\mathcal{M}_B|=(256^{B+1}-1)/255\) &
+  \textbf{Proved} & \texttt{domainSize} / \texttt{exhaustiveDomainSize\_B*} \\
+Per-length inj.\ \(\Rightarrow|\kappa^{-1}|\le B+1\) &
+  \textbf{Proved} & \texttt{conditional\_multiplicity\_le\_B\_plus\_one} \\
+Black-box cost \(=|\mathcal{M}_B|\) &
+  \textbf{Proved} & \texttt{Preimage} \(+\) Thm.~\ref{thm:injection} \\
+\(\kappa\) inj.\ on every \(\mathcal{M}_B\) &
+  \textbf{Proved} & \texttt{kappa\_injectivity\_closed\_marker} \\
+Same-\(m\) package (Thm~18D, Lemmas~23--27) &
+  \textbf{Closed} & \texttt{CStarTopTwo}/\texttt{H2}--\texttt{H4} \\
+Cross-\(m\) Lemma~28 (all \(B\), incl.\ gap-2) &
+  \textbf{Closed} & \texttt{CStarCrossM}; \texttt{gap2\_spine} \\
+Inversion \(\ge\) brute force (BB / valid-coeff / unr.\ enum) &
+  \textbf{Proved} & Cor.~\ref{cor:at-least-brute}; \texttt{Preimage} \\
+Large-block ratio within \(1/t\) of \(3\) &
+  \textbf{Proved} & \texttt{expansion\_ratio\_within} (\texttt{Expansion}) \\
+\hline
+Tiled mask is XOR-linear (all \(B\)) &
+  \textbf{Proved} & \texttt{tiledMask\_xor} (\texttt{XorTile}) \\
+Exact XOR collision condition (all \(B\)) &
+  \textbf{Proved} & \texttt{digest\_collision\_iff\_width} (\texttt{XorTile}) \\
+\(\kappa\) even for \(L<B\); low bit of \(H\) is the mask's (all \(B\)) &
+  \textbf{Proved} & \texttt{digest\_low\_bit} (\texttt{XorStructure}) \\
+Low \(j\) bits of \(\kappa\) from \(N\bmod(t+1)!\) and \(n_0\) (all \(B\)) &
+  \textbf{Proved} & \texttt{kappa\_low\_bits} (\texttt{XorStructure}) \\
+Cross-width collision needs top-digit cancellation (all \(B\)) &
+  \textbf{Proved} & \texttt{collision\_width\_gap} (\texttt{XorStructure}) \\
+Collision forces leading \(2L\) / \(4L\) / \(6L\) tile periods &
+  \textbf{Proved} & \texttt{collision\_forces\_*\_prefix} (\texttt{XorStructure}) \\
+Collision forces period-modulus agreement &
+  \textbf{Proved} & \texttt{no\_collision\_of\_period\_mod\_ne} \\
+Two-block \(\Leftrightarrow\) signature / limb-XOR form &
+  \textbf{Proved} & \texttt{two\_block\_iff\_signature\_eq} \\
+Parity / family / phase sieves (kill many pairs) &
+  \textbf{Proved} & \texttt{digest\_low\_bit}, \texttt{family\_no\_collision}, \ldots \\
+Phase-0: collision \(\Rightarrow a\equiv b\pmod{2^{v_2(m+1)}}\) &
+  \textbf{Proved} & \texttt{phase0\_collision\_low\_bits} (\texttt{XorSuccTwoAdic}) \\
+Top2 = truncated-hash birthday; residual independent &
+  \textbf{Shown} & probes + Lean certificates (Sec.~\ref{sec:xor}) \\
+\(T_w(n)\bmod3\) closed form (\(L=2\)) &
+  \textbf{Proved} & \texttt{tiledMask\_two\_mod\_three\_width} (\texttt{XorMod3}) \\
+\(H\) injective on \(\mathcal{M}_2\) &
+  \textbf{Proved} & \texttt{digest\_injective\_M2} (\texttt{XorFinite}; \texttt{native\_decide}) \\
+\(H\) injective on \(\mathcal{M}_3\) &
+  \textbf{Proved} & \texttt{digest\_injective\_M3} (\texttt{XorFiniteM3}; \texttt{native\_decide}) \\
+\(H\) injective on every \(\mathcal{M}_B\) &
+  \textbf{Open} & residual birthday heuristic (Sec.~\ref{sec:xor}) \\
+Bare \(\kappa\) resists algebraic inversion &
+  \textbf{False} & modular (CRT) attack (Sec.~\ref{sec:xor}) \\
+Asymptotic one-wayness of \(H\) (any algorithm) &
+  \textbf{Not claimed} & --- \\
+\hline
+\end{tabular}
+\end{center}
+
+\vspace{1em}
+\noindent
+Short form: \texttt{FactHash-Short-Proof.pdf}.
+Injectivity note: \texttt{injectivity-attempt.md}.
+Runnable proof: \texttt{proofs/run\_injectivity\_proof.py}.
+Tests: \texttt{FactHash\_Tests.py}.
+Lean: \texttt{Pad}, \texttt{Factoradic}, \texttt{UniqueVal}, \texttt{Mix},
+\texttt{Digest}, \texttt{Bound}, \texttt{Preimage}, \texttt{Evidence},
+\texttt{Expansion}, \texttt{KappaCongruence},
+\texttt{CStar*} / \texttt{CStarInjectivity};
+XOR step: \texttt{XorReduction}, \texttt{XorTile}, \texttt{XorStructure},
+\texttt{XorAffine}, \texttt{XorMod3}, \texttt{XorSuccTwoAdic}, \texttt{XorTwoBlock},
+\texttt{XorBirthday} (standard axioms except noted certificates),
+\texttt{XorFinite} and \texttt{XorFiniteM3} (\texttt{native\_decide}; built
+separately with \texttt{lake build FactHashLean.XorFinite} and
+\texttt{lake build FactHashLean.XorFiniteM3}, the latter about an hour);
+axiom audit \texttt{Axioms.lean} / \texttt{AuditAll.lean}.
+
+\section{The final XOR step (not proved)}
+\label{sec:xor}
+
+Everything in Sections~\ref{sec:claim}--\ref{sec:status} is about the
+keystream \(\kappa\) and is valid as stated.  The published digest is
+\[
+  H(M)=\kappa(M)\oplus T(M),
+\]
+with \(T(M)\) the \(2L\)-hex-digit message repeated from the left and cut to
+the hex width of \(\kappa(M)\).  This section records the exact collision
+condition, leading-period / period-modulus force lemmas, proved sieves,
+finite injectivity certificates, and the residual birthday evidence that
+\(H\) does not collide on general \(\mathcal{M}_B\).
+
+\paragraph{Why the XOR is there.}
+Bare \(\kappa\) has an algebraic shortcut.  Fixing the low factoradic digits
+\(c_1,\ldots,c_j\) fixes \(D=u_1\cdots u_j\), which divides \(P\), so by
+\eqref{eq:kappa}
+\[
+  \kappa\equiv -2m\,n_0+S-1\pmod D,\qquad S=1+u_1+u_1u_2+\cdots,
+\]
+is \emph{linear} in \(n_0\).  Combined with \(n_0\equiv R\pmod{(j+1)!}\) by
+CRT, inconsistent branches are cut, and once the modulus passes
+\(256^{B}\) the seed is pinned.  Measured on bare \(\kappa\): about \(10\),
+\(17\) and \(24\) bits leaked at \(B=2,3,4\), with every test message
+recovered.  Against \(H=\kappa\oplus T\) the same attack recovered \(0\) of
+\(100\), \(0\) of \(50\) and \(0\) of \(20\) messages: the digest's residues
+modulo \(2,6,24,120\) no longer depend on the residues of \(n_0\).
+Interval-pruning (digit) search also failed (\(0/100\) at \(B=2\)).  The
+strongest attack tried strips known leading message digits from the top of
+\(H\); it recovered messages with about \(1.3\) bits of advantage at
+\(B=2\) and \(1.6\) bits at \(B=3\).  Any combiner built from \(+\) and
+\(\times\) (including CRT, torus and lattice encodings) leaves the shortcut
+intact, because \(f(n_0)\bmod F\) depends only on \(n_0\bmod F\) for every
+integer polynomial \(f\); XOR is not a ring operation, which is why it
+breaks the residue structure.  These are measurements, not proofs.
+
+\paragraph{Proved for every \(B\).}
+\begin{lemma}[Tiling is XOR-linear]
+For every length \(L\) and width \(k\),
+\(T_k(a)\oplus T_k(b)=T_k(a\oplus b)\).
+\end{lemma}
+\begin{proof}
+A hex digit of \(a\oplus b\) is the XOR of the hex digits (\(16^j=2^{4j}\),
+and XOR commutes with shifts and with \(\bmod 2^4\)); appending a digit,
+\(x\mapsto 16x+d\) with \(d<16\), commutes with XOR because it never carries;
+induct over the \(k\) appended digits.
+Lean: \texttt{hexDigit\_xor}, \texttt{append\_xor}, \texttt{tiledMask\_xor}
+(\texttt{XorTile.lean}).
+\end{proof}
+
+\begin{theorem}[Exact collision condition]
+\label{thm:xor-collision}
+Let \(a\ne b\) be messages of the same length \(L\ge 1\) whose \(\kappa\)
+values both have exactly \(k\) hex digits.  Then
+\[
+  H(a)=H(b)\iff \kappa(a)\oplus\kappa(b)=T_k(a\oplus b).
+\]
+\end{theorem}
+\begin{proof}
+\(p\oplus q=r\oplus s\iff p\oplus r=q\oplus s\) (checked bitwise), then the
+lemma.  Lean: \texttt{xor\_swap\_iff}, \texttt{xdigest\_eq\_iff}
+(\texttt{XorReduction.lean}); \texttt{digest\_collision\_iff},
+\texttt{digest\_collision\_iff\_width} (\texttt{XorTile.lean}).
+\end{proof}
+
+So a collision needs the bit difference of the two \(\kappa\) values to equal
+the message difference repeated across the whole width (about \(k/2L\approx
+3\) repetitions).  General reductions are also proved for any keystream and
+any message-dependent mask: a mask-invariant function of the digest that
+separates \(\kappa\) proves \(H\) injective
+(\texttt{xdigest\_inj\_of\_invariant}), as does any decoder
+(\texttt{xdigest\_inj\_of\_decoder}); with a constant mask, \(H\) is
+injective iff \(\kappa\) is (\texttt{xdigest\_const\_iff}).
+
+Two further facts restrict what a collision can look like, for every \(B\).
+
+\begin{lemma}[Low bit]
+\label{lem:xor-lowbit}
+If \(L<B\), then \(\kappa\) is even, so the lowest bit of \(H\) is the lowest
+bit of \(T\).
+\end{lemma}
+\begin{proof}
+For \(L<B\) the padded block integer \(N=L\cdot256^{B}+n_0\cdot256^{B-L}\) is
+even (for \(L=0\) the body is \(\mathtt{0x80}\cdot256^{B-1}\)).  Each factoradic
+step replaces the remainder by its residue modulo \(k!\) with \(k\ge2\), which
+is even, so the last digit is \(c_1=0\) and \(u_1=2\).  The last mixing step
+\(s\mapsto 2s+1\) leaves an odd value, and \(\kappa=(\text{odd})-(2n_0m+1)\) is
+even.  Lean: \texttt{kappa\_even}, \texttt{digest\_low\_bit}
+(\texttt{XorStructure.lean}).
+\end{proof}
+
+\begin{lemma}[Losing digits needs cancellation]
+\label{lem:xor-width}
+If \(T\oplus\kappa<16^{s}\), then \(\lfloor T/16^{s}\rfloor=\lfloor\kappa/16^{s}\rfloor\).
+Consequently, if \(H(a)=H(b)\) with \(a\) non-empty, \(\kappa(a)\) has \(w_a\)
+hex digits and \(\kappa(b)\) has \(w_b\le w_a\), then the top \(w_a-w_b\) hex
+digits of \(\kappa(a)\) are the first \(w_a-w_b\) hex digits of \(a\), tiled.
+\end{lemma}
+\begin{proof}
+Dividing by \(16^{s}=2^{4s}\) commutes with XOR, so
+\(\lfloor(T\oplus\kappa)/16^{s}\rfloor=\lfloor T/16^{s}\rfloor\oplus\lfloor\kappa/16^{s}\rfloor\),
+which is \(0\) exactly when the two quotients agree.  \(H(b)<16^{w_b}\) because
+neither \(\kappa(b)\) nor its mask has more than \(w_b\) hex digits, and the top
+\(j\) digits of the width-\(w\) tile are the width-\(j\) tile.  Lean:
+\texttt{top\_digits\_cancel}, \texttt{digest\_lt}, \texttt{tiledMask\_top},
+\texttt{collision\_width\_gap} (\texttt{XorStructure.lean}).
+\end{proof}
+
+Lemma~\ref{lem:xor-lowbit} is the case \(j=1\) of a statement about the low
+\(j\) bits.
+
+\begin{lemma}[Low \(j\) bits]
+\label{lem:xor-lowj}
+Let \(u_1,u_2,\ldots\) be the UniqueVals from the lowest factoradic digit up.
+If \(2^{j}\) divides \(u_1u_2\cdots u_t\) for some \(t<m\), then
+\[
+  \kappa\equiv \bigl(1+u_1+u_1u_2+\cdots+u_1\cdots u_{t-1}\bigr)-(2n_0m+1)
+  \pmod{2^{j}},
+\]
+which depends only on \(m\), \(n_0\) and \(N\bmod(t+1)!\).  The low \(j\) bits
+of \(H\) are these bits XOR the low \(j\) bits of \(T\).
+\end{lemma}
+\begin{proof}
+The mixing loop is affine in its seed: \(\kappa+2n_0m+1=n_0P+Q\) with \(P\) the
+product of all UniqueVals.  Splitting it after the top \(m-t\) steps writes the
+result as \(s\cdot(u_1\cdots u_t)+(1+u_1+\cdots+u_1\cdots u_{t-1})\) for some
+\(s\); the remainder entering the last \(t\) steps is \(N\bmod(t+1)!\), because
+\((t+1)!\) divides every larger factorial.  The first term vanishes modulo
+\(2^{j}\).  Lean: \texttt{loop\_eq}, \texttt{loop\_split},
+\texttt{kappa\_low\_bits}, \texttt{digest\_low\_bits} (\texttt{XorStructure.lean}).
+\end{proof}
+
+The condition holds early: at \(B=256\), \(2^{64}\) divides the product of the
+lowest \(t\) UniqueVals with \(t\) about \(65\) on average (at most \(85\), out of
+\(m\approx301\); measured), so the low \(64\) bits of \(\kappa\) are fixed by
+\(N\bmod 66!\) and \(n_0\), a small slice of a \(2{,}048\)-bit block.
+
+None of these lemmas alone rules out a collision.  The low-bit lemmas fix the
+bottom of \(H\) by a short formula in the low part of the message; the width
+lemma means a collision across \(\kappa\) widths needs the leading digits of
+\(\kappa(a)\) to repeat the leading digits of \(a\) itself.
+
+\paragraph{Force lemmas for same-width collisions (every \(B\)).}
+Write \(n=a\oplus b\) and \(M=16^{2L}\).  When \(\kappa(a)\) and \(\kappa(b)\)
+have equal hex width \(w\), a collision is exactly
+\(\kappa(a)\oplus\kappa(b)=T_w(n)\).  The following are proved in Lean
+(\texttt{XorStructure.lean}).
+
+\begin{lemma}[Leading periods]
+\label{lem:xor-force}
+Assume \(L\neq0\), equal widths, and \(n<M\).
+\begin{itemize}
+\item If \(w\ge2L\), collision forces the leading \(2L\) hex of
+  \(\kappa(a)\oplus\kappa(b)\) to equal \(n\).
+\item If \(w\ge4L\), it forces the leading \(4L\) hex to equal \(n\|n\)
+  (``two-block'' / Top2).
+\item If \(w\ge6L\), it forces the leading \(6L\) hex to equal \(n\|n\|n\).
+\item Collision also forces equality modulo the period modulus
+  \(M-1\) (and hence modulo each factor of \(M-1\)).
+\end{itemize}
+Lean: \texttt{collision\_forces\_tile\_prefix},
+\texttt{collision\_forces\_two\_block\_prefix},
+\texttt{collision\_forces\_three\_block\_prefix},
+\texttt{no\_collision\_of\_period\_mod\_ne} (and factor forms).
+\end{lemma}
+
+\begin{lemma}[Two-block is a truncated-digest match]
+\label{lem:xor-top2}
+With \(n=a\oplus b\), the two-block condition is equivalent to
+\[
+  \kappa(a)\oplus(a\|a)=\kappa(b)\oplus(b\|b)
+\]
+on the leading \(4L\) hex (signature form).  Equivalently both
+\(2L\)-hex limbs of \(\kappa\) XOR to \(n\).  After two-block,
+\(\mathrm{Top3xor}=nM^{2}+nM+(A_3\oplus B_3)\), so a third-period hit is
+exactly \(A_3\oplus B_3=n\).
+Lean: \texttt{two\_block\_iff\_signature\_eq},
+\texttt{two\_block\_iff\_limb\_xors},
+\texttt{three\_block\_iff\_of\_two\_block},
+\texttt{period\_mod\_iff\_tail}.
+\end{lemma}
+
+So the first two periods of a same-width collision are a truncated-hash
+agreement of \(8L\) bits---birthday-rare among pairs, but \emph{not}
+algebraically impossible.  Known same-\(L\) Top2 pairs exist (e.g.\ \(L=1\):
+dozens through block sizes \(B\le5000\); \(L=2\): three through \(B\le64\),
+skipping exhaustive \(B=4\)).  Certified survivors are killed by
+period-modulus or factor mismatches (Lean \texttt{native\_decide}
+certificates for the small named pairs).
+
+\paragraph{What two-block does \emph{not} force.}
+Period-modulus agreement and third-period agreement are independent
+obligations on the residual low digits after Top2.  In particular:
+\begin{itemize}
+\item Period modulus can hit while the third period misses
+  (example under Lean uncapped \(\mathrm{topFact}\): \(B=1839\), \(L=1\),
+  messages \(15\) and \(36\): equal width, Top2 and mod-\(255\) both hold;
+  digests still differ.  \texttt{FactHash.py}'s factorial cache caps at
+  \(999!\), so the same pair has unequal widths there.)
+\item Third-period hits among \(L=1\) Top2 pairs remain consistent with an
+  independent rate \(\approx1/M\), not with a universal algebraic kill.
+  A proposed universal mod-\(5\) kill after Top2 is false (Lean certificate:
+  \(B=476\), messages \(25\) and \(247\), Top2 and mod-\(5\) both hold;
+  still misses mod \(255\)).  No forced post-Top2 invariant beyond the
+  parity / \(2\)-adic sieve is known.
+\item Equal factoradic mid-digits (e.g.\ \(c_8\)) can agree or disagree on
+  Top2 pairs; that correlation does not decide period or third.
+\end{itemize}
+After Top2, the residual width therefore behaves like a truncated hash of
+length about \(w-4L\) hex digits, filtered by the proved sieves below.
+
+\paragraph{Proved sieves that kill many (not all) candidates.}
+\begin{itemize}
+\item \textbf{Parity:} for \(L<B\), both \(\kappa\) values are even, so
+  \(\kappa(a)\oplus\kappa(b)\) is even.  If \(T_w(n)\) is odd, there is no
+  collision (Lemma~\ref{lem:xor-lowbit}).  Empirically this removes about
+  one third of Top2 pairs.
+\item \textbf{Family / \(2\)-adic:} same-\(m\) pairs with matching
+  \(N\bmod(t+1)!\) obey a valuation law on \(\kappa(a)-\kappa(b)\); when it
+  disagrees with the tiled difference, collision is impossible
+  (\texttt{phase\_zero\_no\_collision}, \texttt{family\_no\_collision}).
+  Independently, \(\kappa\equiv S_m-1+2n_0\pmod{m+1}\) transfers to XOR only
+  through \(2^{v_2(m+1)}\): a phase-0 collision forces \(a\equiv b\)
+  (mod \(2^{v_2(m+1)}\)), and none exist when \(256^L\mid m+1\)
+  (\texttt{XorSuccTwoAdic}).  Together these rule out a substantial fraction
+  of same-\((w,m)\) pairs, but not a fixed forever-bit after Top2.
+\item \textbf{Period factors:} disagreeing residues modulo \(M-1\) or a
+  factor (e.g.\ \(3\) for \(L=2\)) kill the pair
+  (\texttt{no\_collision\_of\_period\_mod\_ne}).  For \(L=2\),
+  \(T_w(n)\bmod3\) has a closed form
+  (\texttt{tiledMask\_two\_mod\_three\_width} in \texttt{XorMod3.lean}).
+\end{itemize}
+
+\paragraph{Proved for \(\mathcal{M}_2\) and \(\mathcal{M}_3\).}
+\begin{theorem}
+\(H\) is injective on \(\mathcal{M}_2\) (all \(65\,793\) messages of at most
+two bytes, \(B=2\)) and on \(\mathcal{M}_3\) (all \(16\,843\,009\) messages of
+at most three bytes, \(B=3\)).
+\end{theorem}
+\begin{proof}
+The Lean digest matches \texttt{FactHash.py} (cross-checked on \(306\)
+messages).  A lookup table maps each digest back to a message; every message
+decoding to itself rules out shared digests.  Lean:
+\texttt{digest\_injective\_M2} (\texttt{XorFinite.lean}) and
+\texttt{digest\_injective\_M3} (\texttt{XorFiniteM3.lean}).  These use
+\texttt{native\_decide} and sit outside the standard-axiom audit.
+\end{proof}
+
+\paragraph{Not proved: the general case.}
+For general \(B\) we do not prove \(\kappa(a)\oplus\kappa(b)\neq T_w(n)\) for
+all equal-width \(a\neq b\), nor close cross-length / cross-width collisions
+(about \(6\%\) of digests are shorter than \(\kappa\) by leading cancellation;
+Lemma~\ref{lem:xor-width}).  Size and low bits do not separate lengths
+(measured at \(B=2,\ldots,32\)).  Reconstructing \(M\) from \(\kappa\) is
+blocked once only \(H\) is published---the same reason the XOR stops the
+modular attack.  A full proof must still control the residual width after
+the sieves; no known technique finishes that for this arithmetic--bitwise
+mix.
+
+\paragraph{Heuristic and computational evidence.}
+\begin{itemize}
+\item \textbf{Exhaustive:} no collisions on \(\mathcal{M}_2\) or
+  \(\mathcal{M}_3\) (proved).
+\item \textbf{Survival funnel (same length, equal width):} Top2 occurs at
+  truncated-hash rate on \(8L\) bits; parity / family / period-factor sieves
+  remove many of those; a full collision still needs the remaining
+  \(\approx w-4L\) hex digits to match.  Under a uniform residual,
+  \(\mathrm{P}(\mathrm{Top2})\cdot16^{-(w-4L)}=16^{-w}\), same order as a
+  uniform full-width birthday---so the counting bound below is unchanged in
+  exponent, but now rests on an explicit collision shape with proved
+  filters rather than an unexamined algebraic hole.
+\item \textbf{Counting:} if digests behave like random values of their
+  width, a group of \(c_w\) digests of width \(w\) bits contains about
+  \(c_w^2/2^{\,w+1}\) colliding pairs.  Summing over the measured width
+  distribution of \(\mathcal{M}_B\) (every length \(L\le B\), \(20\,000\)
+  samples per length; short digests dominate):
+  \begin{center}
+  \begin{tabular}{rrrl}
+  \(B\) & message bits & expected colliding pairs & status\\\hline
+  2 & 16 & \(\approx 2^{-18}\) & proved: none\\
+  3 & 24 & \(\approx 2^{-27}\) & proved: none\\
+  4 & 32 & \(\approx 2^{-33}\) & heuristic\\
+  8 & 64 & \(\approx 2^{-62}\) & heuristic\\
+  16 & 128 & \(\approx 2^{-117}\) & heuristic\\
+  32 & 256 & \(\approx 2^{-238}\) & heuristic
+  \end{tabular}
+  \end{center}
+  The sum over unchecked \(B\ge4\) is about \(2^{-33}\), almost all from
+  \(B=4\).
+\end{itemize}
+These make collisions astronomically unlikely but are not a proof.
+Injectivity of \(H\) on every \(\mathcal{M}_B\) is \textbf{open}.
+
+\end{document}

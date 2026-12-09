@@ -1,0 +1,88 @@
+# ---------------------------------------------------------------------------
+# Python
+# ---------------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+.eggs/
+dist/
+build/
+.venv/
+venv/
+.env
+*.egg
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# ---------------------------------------------------------------------------
+# LaTeX (keep sources *.tex and deliverable *.pdf)
+# ---------------------------------------------------------------------------
+*.aux
+*.bbl
+*.bcf
+*.blg
+*.fdb_latexmk
+*.fls
+*.idx
+*.ilg
+*.ind
+*.lof
+*.log
+*.lot
+*.nav
+*.out
+*.run.xml
+*.snm
+*.synctex.gz
+*.synctex(busy)
+*.toc
+*.vrb
+*.dvi
+*.ps
+*-blx.bib
+_minted*/
+
+# ---------------------------------------------------------------------------
+# Lean 4 / Lake (keep *.lean, lakefile.toml, lean-toolchain, lake-manifest.json)
+# ---------------------------------------------------------------------------
+**/.lake/
+*.olean
+*.ilean
+*.olean.hash
+*.ilean.hash
+*.trace
+# Generated C / IR outside .lake (defensive)
+lean/**/*.c
+lean/**/*.c.hash
+lean/**/*.setup.json
+
+# ---------------------------------------------------------------------------
+# Editors / OS
+# ---------------------------------------------------------------------------
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+desktop.ini
+*.code-workspace
+
+# ---------------------------------------------------------------------------
+# Cursor / local agent scratch
+# ---------------------------------------------------------------------------
+.agent-tools/
+.cursor/
+*.rar
+anchor.rar
+_*.py
+!proofs/_seal_*.py
+proofs/_recovery/
+proofs/_recover_*.txt
