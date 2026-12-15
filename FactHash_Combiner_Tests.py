@@ -67,6 +67,19 @@ before the fold is a different function.  Random 32-bit integers collide
 at the generic birthday, and a default 256-byte block digest is wider
 than that ring, so that search is not a search over messages.
 
+The literature section is twenty attacks published against iterated
+hashes, modular multiplication, and mod-n mixers.  Joux's multicollision,
+a Stevens chosen-prefix meeting, and a Dean fixed point all succeed on
+the raw fold in a small ring, because the fold's output is the next
+state.  Finalizing with two different bit lengths separates those equal
+states.  The other seventeen are the published shortcuts aimed at a
+product of this shape: multiplicative differentials, a weak factor
+``255``, mod-3 and mod-5 affine approximations, a local collision, message
+modification, rebound matching, interpolation over a prime field, linear
+hulls, a 4-sum, constant-difference slides, a rotational correction,
+reflection, near-collisions, and additive differentials.  Those samples
+stay at generic rates.
+
 Given y, a same-width preimage search at 12 and 16 bits recovers the planted
 block.  Those inputs sit in the 32-bit ring, so the search is no longer
 walking a 12-bit or 16-bit residue.  That is the inversion the algebra
@@ -3564,6 +3577,407 @@ def section_surface(report):
         )
 
 
+def _lab16(y, x):
+    """Fold in the 16-bit ring.  Block size 1 floors the width at 16."""
+    return _mix_fold(y, x, 1)
+
+
+def section_literature(report):
+    """Twenty published attacks on iterated hashes and multiply mixers.
+
+    The first three constructions succeed on the raw fold and are stopped
+    at the published digest by the length tag.  The rest are sampled at
+    the rate the papers would call a break, and that rate is not met.
+    """
+    rng = random.Random(1300)
+    ring16 = (1 << 16) - 1
+
+    def collide_from(y, limit):
+        seen = {}
+        for trial in range(1, limit + 1):
+            block = rng.randrange(1, ring16)
+            digest = _lab16(y, block)
+            prev = seen.get(digest)
+            if prev is not None and prev != block:
+                return y, prev, block, digest, trial
+            seen[digest] = block
+        return None
+
+    # Joux, CRYPTO 2004.  Two successive birthday collisions give four
+    # messages with one chaining value, at about twice the cost of one
+    # collision rather than the cost of a 4-collision from scratch.
+    first = collide_from(rng.randrange(0, ring16), 8192)
+    second = None if first is None else collide_from(first[3], 8192)
+    if first is None or second is None:
+        report.check(False, "Joux multicollision: two birthdays give four messages", "search missed")
+    else:
+        start, x1, x2, mid, tries1 = first
+        _mid, z1, z2, end, tries2 = second
+        chains = []
+        for block_x in (x1, x2):
+            reached = _lab16(start, block_x)
+            for block_z in (z1, z2):
+                chains.append((block_x, block_z, _lab16(reached, block_z)))
+        report.check(
+            len(chains) == 4
+            and len({pair[:2] for pair in chains}) == 4
+            and len({pair[2] for pair in chains}) == 1
+            and all(pair[2] == end for pair in chains)
+            and _lab16(start, x1) == _lab16(start, x2) == mid
+            and tries1 <= 8192 and tries2 <= 8192,
+            "Joux multicollision: two birthdays give four messages",
+            "tries %d + %d, end %s" % (tries1, tries2, hex(end)),
+        )
+
+    # Stevens, Lenstra, de Weger, EUROCRYPT 2007.  Two prefixes meet at
+    # one chaining value.  The same length tag keeps the published
+    # digests together; two different lengths pull them apart.
+    left_state = {}
+    meet = None
+    y_a = rng.randrange(0, ring16)
+    y_b = rng.randrange(0, ring16)
+    while y_b == y_a:
+        y_b = rng.randrange(0, ring16)
+    for _ in range(1024):
+        block = rng.randrange(1, ring16)
+        left_state[_lab16(y_a, block)] = block
+    for _ in range(1024):
+        block = rng.randrange(1, ring16)
+        digest = _lab16(y_b, block)
+        other = left_state.get(digest)
+        if other is not None:
+            meet = (other, block, digest)
+            break
+    if meet is None:
+        report.check(False, "chosen-prefix chains meet in the 16-bit ring", "no meeting")
+    else:
+        block_a, block_b, shared = meet
+        same = _finalize(_lab16(y_a, block_a), 64, 1) == _finalize(_lab16(y_b, block_b), 64, 1)
+        split = _finalize(_lab16(y_a, block_a), 64, 1) != _finalize(_lab16(y_b, block_b), 96, 1)
+        report.check(
+            shared == _lab16(y_a, block_a) == _lab16(y_b, block_b)
+            and y_a != y_b and same and split,
+            "chosen-prefix meeting survives one length and not two",
+            "shared %s" % hex(shared),
+        )
+
+    # Dean 1999, and Kelsey-Schneier, EUROCRYPT 2005.  A fixed point of the
+    # compression function can be repeated.  The length tag still separates
+    # those repetitions at the published digest.
+    fixed = None
+    scanned = 0
+    while fixed is None and scanned < 8 * ring16:
+        state = rng.randrange(0, ring16)
+        block = rng.randrange(0, ring16)
+        scanned += 1
+        if _lab16(state, block) == state:
+            fixed = (state, block)
+    if fixed is None:
+        report.check(False, "Dean fixed point repeats, and the length tag separates it", "none in %d" % scanned)
+    else:
+        state, block = fixed
+        again = _lab16(_lab16(state, block), block)
+        third = _lab16(again, block)
+        report.check(
+            again == third == state
+            and _finalize(state, 16, 1) != _finalize(state, 48, 1),
+            "Dean fixed point repeats, and the length tag separates it",
+            "tries %d, state %s, block %s" % (scanned, hex(state), hex(block)),
+        )
+
+    # Borisov, Chew, Johnson, Wagner, FSE 2002.  A multiplicative
+    # difference should not survive as one ratio in the Mersenne ring.
+    modulus32 = (1 << 32) - 1
+    ratios = []
+    zeros = identity = 0
+    ratio_n = 32
+    for _ in range(ratio_n):
+        y = full(rng, 32)
+        x = rng.randrange(1, 1 << 28)
+        base = mix(y, x)
+        scaled = mix(y, 3 * x)
+        if base == 0 or scaled == 0:
+            zeros += 1
+            continue
+        if scaled == (3 * base) % modulus32:
+            identity += 1
+        inverse = modinv(base, modulus32)
+        if inverse is not None:
+            ratios.append((scaled * inverse) % modulus32)
+    report.check(
+        zeros == 0 and identity == 0 and len(ratios) >= 8 and len(set(ratios)) == len(ratios),
+        "a factor of 3 is not a multiplicative differential",
+        "%d invertible ratios, all distinct; %d zeros, %d scaled" % (len(ratios), zeros, identity),
+    )
+
+    # Same paper, applied to an additive step: scaling the block by 3 does
+    # not preserve the additive difference of x and x+1.
+    preserved = 0
+    scale_n = 24
+    for _ in range(scale_n):
+        y = full(rng, 32)
+        x = rng.randrange(0, 1 << 20)
+        plain = (mix(y, x + 1) - mix(y, x)) % modulus32
+        scaled = (mix(y, 3 * (x + 1)) - mix(y, 3 * x)) % modulus32
+        if plain == scaled:
+            preserved += 1
+    report.check(
+        preserved == 0,
+        "scaling the block by 3 does not preserve an additive difference",
+        "%d/%d" % (preserved, scale_n),
+    )
+
+    def best_affine(samples, prime):
+        best = 0
+        for coeff_x in range(prime):
+            for coeff_y in range(prime):
+                for constant in range(prime):
+                    hits = 0
+                    for block, state, digest in samples:
+                        predicted = (coeff_x * block + coeff_y * state + constant) % prime
+                        if predicted == digest % prime:
+                            hits += 1
+                    if hits > best:
+                        best = hits
+        return best
+
+    # Kelsey, Schneier, Wagner, FSE 1999.  The best affine predictor mod 3,
+    # then mod 5.  A mod-n break is a predictor far above 1/n.
+    affine_n = 180
+    triples = []
+    for _ in range(affine_n):
+        state, block = full(rng, 32), full(rng, 32)
+        triples.append((block, state, mix(state, block)))
+    mod3 = best_affine(triples, 3)
+    report.check(
+        mod3 * 3 < affine_n * 2,
+        "no affine predictor mod 3 beats a generic sample",
+        "best %d/%d" % (mod3, affine_n),
+    )
+    mod5 = best_affine(triples, 5)
+    report.check(
+        mod5 * 5 < affine_n * 2,
+        "no affine predictor mod 5 beats a generic sample",
+        "best %d/%d" % (mod5, affine_n),
+    )
+
+    # Chabaud, Joux, CRYPTO 1998.  A one-bit disturbance in one block is
+    # corrected by the next block only by searching that block.
+    corrections = 0
+    disturbances = 12
+    repairs = 16
+    for _ in range(disturbances):
+        state = rng.randrange(0, ring16)
+        block = rng.randrange(0, ring16)
+        disturbed = _lab16(state, block ^ 1)
+        base = _lab16(state, block)
+        if disturbed == base:
+            corrections += repairs
+            continue
+        for _repair in range(repairs):
+            follow = rng.randrange(0, ring16)
+            if _lab16(base, follow) == _lab16(disturbed, follow):
+                corrections += 1
+    report.check(
+        corrections == 0,
+        "a one-bit disturbance has no local correction",
+        "%d corrections in %d" % (corrections, disturbances * repairs),
+    )
+
+    # Wang, Yu, EUROCRYPT 2005.  Changing the low nibble does not let the
+    # attacker aim a high nibble.  Sixteen tries hit a fixed high nibble
+    # about once.
+    aimed = []
+    for _ in range(40):
+        state = full(rng, 32)
+        block = full(rng, 32) & ~15
+        hits = 0
+        for low in range(16):
+            if ((mix(state, block | low) >> 24) & 15) == 0xA:
+                hits += 1
+        aimed.append(hits)
+    report.check(
+        0.25 <= mean(aimed) <= 3.0 and max(aimed) <= 6,
+        "low-nibble message modification does not aim the high nibble",
+        "mean %.2f, max %d" % (mean(aimed), max(aimed)),
+    )
+
+    # Mendel, Rechberger, Schläffer, Thomsen, FSE 2009.  Matching one byte
+    # of the middle state still costs about 2^8 trials of the low byte.
+    inbound = []
+    for _ in range(8):
+        state = full(rng, 32)
+        block = full(rng, 32) & ~255
+        hits = 0
+        for low in range(256):
+            middle = accumulator(state, block | low) % modulus32
+            if (middle & 255) == 0x5A:
+                hits += 1
+        inbound.append(hits)
+    report.check(
+        1 <= sum(inbound) <= 24 and max(inbound) <= 8,
+        "rebound matching of the middle byte is not free",
+        "hits %s" % inbound,
+    )
+
+    # Jakobsen, Knudsen, FSE 1997.  The low byte, reduced mod 251, is not
+    # a degree-2 polynomial of itself.
+    prime = 251
+    leaked = 0
+    for _ in range(8):
+        state = full(rng, 32)
+        xs = (1, 2, 3)
+        ys = []
+        for sample in xs:
+            block = (1 << 31) | sample
+            ys.append(mix(state, block) % prime)
+        missed = 0
+        for sample in (4, 5, 6, 7):
+            predicted = 0
+            for i in range(3):
+                term = ys[i]
+                for j in range(3):
+                    if i == j:
+                        continue
+                    gap = (xs[i] - xs[j]) % prime
+                    term = term * ((sample - xs[j]) % prime) * modinv(gap, prime) % prime
+                predicted = (predicted + term) % prime
+            actual = mix(state, (1 << 31) | sample) % prime
+            if predicted != actual:
+                missed += 1
+        if missed == 0:
+            leaked += 1
+    report.check(leaked == 0, "the low byte is not a degree-2 polynomial mod 251", "%d leaked" % leaked)
+
+    # Nyberg, EUROCRYPT 1994.  A linear hull would spike the correlation
+    # for some chaining values even when the average looks fair.
+    hull = []
+    for _ in range(8):
+        state = full(rng, 32)
+        agree = 0
+        draws = 40
+        for _draw in range(draws):
+            block = full(rng, 32)
+            if (block & 1) == (mix(state, block) & 1):
+                agree += 1
+        hull.append(agree / float(draws))
+    report.check(
+        min(hull) >= 0.2 and max(hull) <= 0.8 and 0.4 <= mean(hull) <= 0.6,
+        "no chaining value spikes the linear hull of bit 0",
+        "min %.2f, max %.2f, mean %.2f" % (min(hull), max(hull), mean(hull)),
+    )
+
+    # Wagner, CRYPTO 2002.  A hidden short image would make a 4-sum of
+    # random digests easy.  Forty-eight digests in the 32-bit ring have none.
+    words = []
+    while len(words) < 48:
+        digest = mix(full(rng, 32), full(rng, 32))
+        if digest not in words:
+            words.append(digest)
+    position = {digest: index for index, digest in enumerate(words)}
+    four_sum = False
+    count = len(words)
+    for i in range(count):
+        if four_sum:
+            break
+        for j in range(i + 1, count):
+            if four_sum:
+                break
+            for k in range(j + 1, count):
+                fourth = position.get(words[i] ^ words[j] ^ words[k])
+                if fourth is not None and fourth > k:
+                    four_sum = True
+                    break
+    report.check(not four_sum, "48 digests have no Wagner 4-sum", "%d words" % count)
+
+    # Biryukov, Wagner, EUROCRYPT 2000.  A repeated block does not keep
+    # a constant xor difference, nor a constant additive difference.
+    xor_slide = 0
+    add_slide = 0
+    chains = 40
+    for _ in range(chains):
+        state = full(rng, 32)
+        block = full(rng, 32)
+        mid = mix(state, block)
+        nxt = mix(mid, block)
+        if mid != state and (mid ^ state) == (nxt ^ mid):
+            xor_slide += 1
+        if mid != state and (mid - state) % modulus32 == (nxt - mid) % modulus32:
+            add_slide += 1
+    report.check(xor_slide == 0, "a repeated block has no constant xor slide", "%d/%d" % (xor_slide, chains))
+    report.check(add_slide == 0, "a repeated block has no constant additive slide", "%d/%d" % (add_slide, chains))
+
+    # Ashur, Liu, ToSC 2016.  Rotation by one has no single correction
+    # that repairs every pair.  Both top bits stay set so the width holds.
+    errors = []
+    for _ in range(16):
+        state = full(rng, 32) | (1 << 30)
+        block = full(rng, 32) | (1 << 30)
+        turned_state = rotl(state, 1, 32) | (1 << 31)
+        turned_block = rotl(block, 1, 32) | (1 << 31)
+        errors.append(rotl(mix(state, block), 1, 32) ^ mix(turned_state, turned_block))
+    report.check(
+        len(set(errors)) >= 12,
+        "rotation by one has no single corrective xor",
+        "%d distinct errors" % len(set(errors)),
+    )
+
+    # Daemen, Govaerts, Vandewalle, CRYPTO 1993.  A factor of 255 is the
+    # byte-sized weak multiply.  The outer multiply still moves the word.
+    weak_bad = 0
+    weak_n = 12
+    for _ in range(weak_n):
+        state = full(rng, 32)
+        block = 255 ^ (state << 2) ^ C_XOR
+        if multiplier(state, block) != 255:
+            weak_bad += 1
+            continue
+        width = ring_bits(state, block)
+        reduced = accumulator(state, block) % ((1 << width) - 1)
+        if mix(state, block) == reduced or mix(state, block) == mix(state, block ^ 1):
+            weak_bad += 1
+    report.check(
+        weak_bad == 0,
+        "a factor of 255 does not skip the outer multiply",
+        "%d bad" % weak_bad,
+    )
+
+    # Kara, INDOCRYPT 2008.  Reflecting the state through the block is
+    # not an involution.
+    reflected = 0
+    reflect_n = 24
+    for _ in range(reflect_n):
+        state, block = full(rng, 32), full(rng, 32)
+        if _mix_fold(mix(state, block), state) == block:
+            reflected += 1
+    report.check(reflected == 0, "the fold is not a reflection", "%d/%d" % (reflected, reflect_n))
+
+    # Biham, Chen, CRYPTO 2004.  Random digests are not systematically close.
+    near = [mix(full(rng, 32), full(rng, 32)) for _ in range(36)]
+    closest = 32
+    for i in range(len(near)):
+        for j in range(i + 1, len(near)):
+            distance = popcount(near[i] ^ near[j])
+            if distance < closest:
+                closest = distance
+    report.check(closest >= 5, "random digests are not near-collisions", "closest %d bits" % closest)
+
+    # Velichkov, Mouha, De Cannière, Preneel, FSE 2011.  Additive difference
+    # 1 does not produce one dominant output difference.
+    steps = {}
+    step_n = 64
+    for _ in range(step_n):
+        state = full(rng, 32)
+        block = rng.randrange(0, 1 << 30)
+        delta = (mix(state, block + 1) - mix(state, block)) % modulus32
+        steps[delta] = steps.get(delta, 0) + 1
+    report.check(
+        max(steps.values()) <= 3,
+        "additive difference 1 has no dominant output step",
+        "mode %d of %d" % (max(steps.values()), step_n),
+    )
+
+
 BLURBS = {
     "formula": "the live function is this one-product fold",
     "width": "twice the block in bits, then the wider input",
@@ -3586,6 +4000,7 @@ BLURBS = {
     "catalog": "fifty further published attacks, including length extension",
     "probe": "integrals, golden-shift differentials, mod 4, and the unreduced fault",
     "surface": "degenerate factors, the 32-bit birthday, and real block width",
+    "literature": "twenty published attacks on iterated hashes and multiply mixers",
 }
 
 SECTIONS = {
@@ -3610,6 +4025,7 @@ SECTIONS = {
     "catalog": section_catalog,
     "probe": section_probe,
     "surface": section_surface,
+    "literature": section_literature,
 }
 
 

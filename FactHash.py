@@ -39,8 +39,17 @@ def _mix_fold(state: int, block_k: int, block_size_bytes: int = BLOCK_SIZE_BYTES
     x = block_k
     y = state
 
+    # Three odd public words. Each has one job. None of them is a key.
+    # ADD is the offset in the sum x + y + ADD, and it is xored into the
+    # y-side factor. The product's first term is zero at x = -y - ADD,
+    # which is not the same pair as x = -y, and not the pair of zeros.
     ADD = 0xD1B54A32D192ED03
+    # MIX is xored into the x-side factor only. That factor is then not
+    # the y-side factor with the two inputs swapped.
     MIX = 0xBF58476D1CE4E5B9
+    # SPREAD is the 64-bit golden-ratio word. The new block is multiplied
+    # by it and shifted into both xor tails, so a high bit of that block
+    # moves down into bits the product would otherwise leave still.
     SPREAD = 0x9E3779B97F4A7C15
 
     width = max(x.bit_length(), y.bit_length(), block_size_bytes * 16)
@@ -88,7 +97,10 @@ def _mix_fold(state: int, block_k: int, block_size_bytes: int = BLOCK_SIZE_BYTES
     return _mod_mersenne(folded, width)
 
 
-# Odd tag used only as the last block. Distinct from the three mix constants.
+# Low 64 bits of the one extra block mixed in after a multi-block message.
+# The message bit length is shifted above this tag. The tag is odd, and it
+# is not ADD, MIX, or SPREAD, so that final block is neither a bare length
+# nor one of the three mix words.
 _FINAL_TAG = 0xC13FA9A902A6328F
 
 
