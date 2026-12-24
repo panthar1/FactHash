@@ -413,6 +413,8 @@ def section_xor(B=2, trials=100):
     print(f"  B={B}: {trials} messages, recovered {recovered}/{trials}"
           f" (wrong preimages {wrong}), avg {work / trials:,.0f} steps"
           f"  ({time.time() - t0:.0f}s)")
+    print("  the attack already fails on kappa (see modular); H = Fin(kappa XOR T)"
+          " is a further mix on top")
 
 
 def section_leak(big=False):

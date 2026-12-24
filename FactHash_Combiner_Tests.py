@@ -57,8 +57,8 @@ complexity, differential-linear and boomerang quartets, rotational-XOR,
 invariant subspaces, and the feedforward modes used by block-cipher
 hashes.  Two of those checks confirm that length extension succeeds
 on the fold itself, because the fold's output is the chaining value.
-A one-block public digest is that block digest.  A multi-block public
-digest is one further fold and is not the chaining value.
+Every public digest, one block or many, is one further fold (the final
+mix, which commits to the message length) and is not the chaining value.
 
 The surface section is the degeneracies of this product.  Cancelling
 the copied low bit, killing ``x + y + C``, or making a factor 1 leaves

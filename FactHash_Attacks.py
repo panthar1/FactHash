@@ -1,18 +1,27 @@
 # FactHash_Attacks.py — Copyright 2011-2026 Bobby Kramer
 # Licensed under the Apache License, Version 2.0 — see LICENSE and NOTICE
 """
-Advanced attacks on the published single-block digest H = Fin(kappa XOR T),
-the final mix (_finalize) of kappa XOR T.
+Advanced attacks on the published single-block digest H = Fin(X), the final
+mix (_finalize) of X = kappa XOR T.
 
 Each section runs one attack and reports a measured number.  The target is the
 digest people actually see (not the hidden keystream kappa).  Messages are a
 full block (L = B bytes) so every input bit is a real message bit.
 
+kappa has structure an attacker would like: it is always even at a full
+block, kappa mod 8 takes only a few values, and its top digit is skewed.
+X = kappa XOR T carries that structure, so H mod 8 or H's top digit would
+reveal message digits if H were X.  H is Fin(X), and many sections below
+test whether any of that survives the final mix; their numbers show it does
+not.  The one real leak is H's width, which grows with the message (rankboth
+saves 0.13 bits at B=256).  A few sections print 1-8 bits for reasons that
+are not shortcuts; each says why in its output.
+
   --- easy ---
   sanity     the fast model equals FactHash.py (so the attacks hit the real hash)
   avalanche  flip one input bit: fraction of output bits that change (ideal 50%)
   lowbits    are the low output bits uniform over every message?  (chi-square)
-  parity     the lowest digest bit is a message bit (kappa is usually even)
+  parity     does the lowest digest bit give away a message bit?
   topdigit   the top digest digit vs the message's first hex digit
   nist       NIST-style randomness battery on the digest bitstream
   lowend     what the low 3 digest bits say about the message's low end
@@ -29,13 +38,13 @@ full block (L = B bytes) so every input bit is a real message bit.
   bytedist   chi-square uniformity per output-byte lane of H
   runs       runs test on the digest bitstream
   selfcorr   lag-1 autocorrelation of H bits
-  low3hist   H&7 histogram vs uniform (price known low-3 leak)
+  low3hist   H&7 histogram vs uniform
   widthphi   hex-width mod 2B phase histogram
   topnib     MI / agree of top H nibble vs top message nibble
   pow2d7     P(ΔH&7=0) for α=2^k vs ideal 1/8 (deltaphase spot-check)
   limb8      bias of low byte of H-limb0⊕H-limb1 (tile-cancel proxy)
   kapevenH   P(H lowbit = tile lowbit) as even-κ proxy
-  kapmod8    P(κ mod 8) — how often full T&7=H&7 is forced
+  kapmod8    P(κ mod 8) histogram (the structure the final mix must hide)
   alpha4dist full ΔH&7 histogram under α=4 (strongest pow2d7 case)
   widthmle   bits of n0 predictable from hex-width alone
   tileidx    which message-hex index feeds the low tile nibble vs w
@@ -73,15 +82,15 @@ full block (L = B bytes) so every input bit is a real message bit.
   shortL7    L=1 in large B: bits saved ranking by H&7
   peel1      rank of true top hex among 16 κ̂-scored guesses
   limbmi     MI between consecutive 2L-hex limbs of H
-  dTrecover  from ΔH&7 under α=2^k recover ΔT&7 (msg hex constraint)
-  jointphi7  joint (φ, H&7) entropy / ranking vs H&7 alone
-  stack3     BF order by H&7+κ̂-even+top≠0 stacked scores
-  dTspace    fraction of messages compatible with observed ΔH&7 under α=0x10
+  dTrecover  recover ΔT&7 from ΔX&7 (exact on X) and from ΔH&7 (chance)
+  jointphi7  joint (φ, H&7) entropy; the gap is φ's own non-uniformity
+  stack3     BF order by H&7+κ̂-even+top≠0 (hashes every candidate)
+  dTspace    messages compatible with ΔH&7 if the X law held on H
   sticky10   truncated reconnect rate for fixed α=0x10 only
   topcond    conditional entropy of topMsg given topH
   limbfilt   trunc-preimage: H&7 then limbXOR low-byte filter
-  shortLpar  L=1 ranking with H&7+parity stack
-  lawhist    ΔH&7 vs predicted ΔT&7 confusion under α=0x10
+  shortLpar  L=1 ranking with H&7+parity stack (memorizes 256 messages)
+  lawhist    ΔX&7 vs ΔT&7 confusion under α=0x10 (on X, not H)
 
   --- hard ---
   preimage   the bottom-up CRT search, run on H
@@ -101,15 +110,15 @@ full block (L = B bytes) so every input bit is a real message bit.
   algomon    degree-2 monomial (bit_i∧bit_j) → output-bit correlation
   fixsolve   fix high message bytes; search only the free low suffix
   congorder  preimage order by congruence accept count
-  kaplow     assume κ≡0 (mod 8); set T&7 from H; msg-hex sieve
+  kaplow     assume κ≡0 (mod 8) and H = X; set T&7 from H; msg-hex sieve
   twolimbH   use limbXOR≈κ-limb relation for truncated preimage
   mfreeze    freeze factoradic m; residual BF inside one m-band
-  tiledet    determine last msg hex from H&7+phase+even-κ prior
+  tiledet    last msg hex from H&7 (exact for X; tests whether H keeps it)
   mod8pre    B=2 preimage ordered by tile&7==H&7 (κ≡0 mod8 prior)
   doublepeel rank true among 256 top-2-hex tile prefix guesses
-  lawwalk    walk α=2^k flips matching ΔH&7 law toward target H
-  stackexh   B=2 exhaustive ordered by cong+mod8+limb stack
-  freezelow3 freeze last msg hex&7 from H; BF residual nibbles
+  lawwalk    walk α=2^k flips using the ΔT law (holds on X, not H)
+  stackexh   B=2 exhaustive ordered by cong+mod8+limb (hashes every candidate)
+  freezelow3 freeze last msg hex&7 from H; BF residual (a guess after Fin)
 
   --- FactHash ---
   signature  truncated Top2 birthday on leading 8L bits of H
@@ -120,7 +129,7 @@ full block (L = B bytes) so every input bit is a real message bit.
   fam2adic   same N mod (t+1)! families vs H low-bit correlation
   kaprank    rank all 16 top-hex tile guesses by κ̂ filters
   phase8     H mod 8 leak conditioned on width phase φ = w mod 2L
-  periodL1   L=1 periodMod-255 collision sieve (κ exact + H proxy)
+  periodL1   L=1 periodMod-255 collision sieve (on κ, then on H)
   jointleak  stacked Bayesian oracle (width+top+H&7 → msg classes)
   yoyopre    sticky-nibble walk truncated preimage vs random
   hexrec     short-H → recover msg top hex via cancellation
@@ -141,8 +150,8 @@ full block (L = B bytes) so every input bit is a real message bit.
              digit-tree, MLE bit-fix, H-monotonic binary search, TMTO lift)
   bfx        10 more unique preimage ideas (anneal, genetic, progressive
              bits, GF(2) solve, complement, rho, biclique, Walsh, guess-det, N-bounds)
-  leadcoll   birthday on leading bits of H vs ideal
-  defectproxy  equal finished-defect proxy via H top blocks
+  leadcoll   birthday on leading bits of H vs ideal (top bit is always 1)
+  defectproxy  equal leading-12-bit rate of H (top bit is always 1)
   periodH    periodMod-255 hold rate on H⊕H' vs κ⊕κ'
   high12coll birthday on high-12 bits of H (Top2 / L2 signature proxy)
   samephase  truncated-collision enrichment inside one width-phase class
@@ -215,7 +224,7 @@ def section_avalanche(B=3, trials=200, W=64):
           f" sampling noise per pair ~{100 * noise:.1f}%")
     print(f"  worst pair: input bit {wi} -> output bit {wj} flips {100 * wp:.1f}% of the time")
     print(f"  excluding output bit 0 the worst pair is {100 * (0.5 + max(rest)):.1f}%"
-          f" (output bit 0 carries a message bit; see parity)")
+          f" (a check that output bit 0 is not special; see parity)")
     return mean, wp
 
 
@@ -285,8 +294,9 @@ def section_linear(B=3, N=3000, W=32, pair_masks=300):
 def section_parity(Bs=(2, 3, 4, 8, 16, 32, 256), N=600):
     print("\n== parity: does the lowest digest bit reveal a message bit? ==")
     print("  when m is odd every u_k = (m+1)c_k + k + 1 has the parity of k + 1, so the")
-    print("  parity of kappa does not depend on the digits; when kappa is even,")
-    print("  H bit 0 = lowest bit of the message hex digit tiled into the last position")
+    print("  parity of kappa does not depend on the digits; when kappa is even, bit 0")
+    print("  of X = kappa XOR T is the low bit of the tiled message digit.  H = Fin(X):")
+    print("  guess H bit 0 from that digit and see whether the final mix hides it")
     print(f"  {'B':>5} {'P(kappa even)':>14} {'P(guess right)':>15} {'bits leaked':>12}")
     for B in Bs:
         rng = random.Random(30 + B)
@@ -302,14 +312,14 @@ def section_parity(Bs=(2, 3, 4, 8, 16, 32, 256), N=600):
         p = right / N
         h = -(p * math.log2(p) + (1 - p) * math.log2(1 - p)) if 0 < p < 1 else 0.0
         print(f"  {B:>5} {even / N:>14.2f} {p:>15.2f} {1 - h:>12.2f}")
-    print("  the attacker reads the width of H, picks the tiled message digit,"
-          " and learns its low bit")
+    print("  P(guess right) near 0.50 => H bit 0 says nothing about the tiled digit")
 
 
 def section_topdigit(plan=((3, 20000), (8, 20000), (32, 8000), (256, 3000))):
     print("\n== topdigit: does H's top hex digit reveal the message's first hex digit? ==")
-    print("  H's top digit = kappa's top digit XOR the message's first hex digit, and")
-    print("  kappa's top digit is never 0 and is skewed toward small values")
+    print("  X's top digit is kappa's top digit XOR the message's first hex digit, and")
+    print("  kappa's top digit is never 0 and is skewed toward small values.  H = Fin(X)")
+    print("  hides that XOR; what is left comes from H's width, which grows with the message")
     print(f"  {'B':>5} {'samples':>8} {'P(kappa top=1)':>15} {'best guess right':>17} {'bits leaked':>12}")
     for B, N in plan:
         rng = random.Random(50 + B)
@@ -410,14 +420,16 @@ def section_mle(plan=((3, 2000), (8, 2000), (32, 1500), (256, 1000))):
         print(f"  {B:>5} {nb:>9} {raw:>7.2f} {noise:>7.2f} {max(raw - noise, 0):>9.2f}  {tops}")
     print("  bits are numbered from the message's lowest bit (bit 0) up;"
           f" bit 8B-1 is the top bit")
-    print("  this sweep sees fixed positions only; the width-dependent parity leak"
-          " (see parity) moves between positions and is only partly counted here")
+    print("  the strongest positions are the top message bits, read through H's width"
+          " (see lenleak)")
 
 
 class HDigitTree(DigitTree):
     """DigitTree that sees only the published digest H.  A node's message range
     fixes a hex prefix of the message; at hex width w the tile's top digits are
-    that prefix, so kappa's top digits are H's top digits XOR the prefix."""
+    that prefix, so kappa's top digits would be H's top digits XOR the prefix
+    if H were X = kappa XOR T.  H = Fin(X), so this pruning is a guess that the
+    final mix breaks."""
 
     def __init__(self, B: int, L: int, H: int, m: int, slack: int = 2):
         super().__init__(B, L, H, m)
@@ -496,7 +508,7 @@ def section_digitsearch(exact_trials=40, plan=((2, 40, 10), (3, 40, 10), (4, 30,
     avg = work / exact_trials
     if recovered < exact_trials:
         print(f"  exact, B=2: {recovered}/{exact_trials} recovered; the tree reads H's digits"
-              f" as kappa XOR tile, which the final mix hides -> 0 bits leaked")
+              f" as kappa XOR tile, which the final mix hides -> no shortcut")
         return
     print(f"  exact, B=2: {exact_trials}/{exact_trials} recovered, avg {avg:,.0f} steps"
           f" vs brute force avg {M // 2:,} -> {math.log2(M / 2 / avg):.2f} bits leaked")
@@ -693,7 +705,8 @@ def section_diff2(B=3, deltas=6, pairs=20000, W=8, so_trials=4000):
     rest = max(abs(z / so_trials - 0.5) for z in zeros[3:])
     print(f"  second-order derivative over {so_trials:,} (a,b,x) triples"
           f" (noise ~{100 * 0.5 / math.sqrt(so_trials):.1f}%; a degree-2 bit would be 100% zero):")
-    print(f"  output bits 0,1,2 are zero {low3} of the time (the kappa mod 8 structure, see lowend);"
+    print(f"  output bits 0,1,2 are zero {low3} of the time (kappa mod 8 would show here if"
+          f" the final mix let it through);"
           f" worst of bits 3..31 {100 * (0.5 + rest):.1f}%")
 
 
@@ -779,8 +792,8 @@ def _mutual_info(pairs) -> float:
 
 def section_lowend(plan=((3, 200000), (8, 200000), (32, 100000), (256, 40000))):
     print("\n== lowend: what H's low 3 bits say about the message's low end ==")
-    print("  kappa mod 8 takes few values (see kapmod8), so")
-    print("  H mod 8 = (kappa mod 8) XOR (tiled digit) leaks more than bit 0 alone")
+    print("  kappa mod 8 takes few values (see kapmod8), so X mod 8 = (kappa mod 8)")
+    print("  XOR (tiled digit) would leak the tiled digit; test whether H = Fin(X) does")
     print(f"  {'B':>5} {'samples':>8} {'tiled digit':>12} {'n0 mod 24':>10} {'both':>7}")
     for B, N in plan:
         rng = random.Random(80 + B)
@@ -797,7 +810,7 @@ def section_lowend(plan=((3, 200000), (8, 200000), (32, 100000), (256, 40000))):
         print(f"  {B:>5} {N:>8,} {_mutual_info(t_pairs):>12.2f} {_mutual_info(n_pairs):>10.2f}"
               f" {_mutual_info(both):>7.2f}")
     print("  bits of information; 'both' is the joint leak and cannot exceed 3 bits")
-    print("  (a random function would score 0 in every column)")
+    print("  (a random function would score 0 in every column; 0.00 => the final mix hides it)")
 
 
 def _lowend_key(n0: int, B: int, w: int):
@@ -959,7 +972,9 @@ def section_signature(plan=((2, 16, 40), (3, 20, 30), (3, 24, 20))):
         avg = sum(costs) / len(costs)
         print(f"  {B:>5} {t:>11} {runs:>5} {avg:>12.0f} {ideal:>14.0f}"
               f" {math.log2(avg):>7.2f}")
-    print("  close to ideal => no free structural Top2; far below => a shortcut")
+    print("  close to ideal => no free structural Top2; far below => a shortcut.  The")
+    print("  ideal assumes uniform leading bits; a digest printed without leading zeros")
+    print("  starts with a 1 bit, so any hash of these widths lands a little below it")
 
 
 def section_boomerang(B=3, N=4000, W=16):
@@ -1004,7 +1019,8 @@ def section_boomerang(B=3, N=4000, W=16):
 def section_width(plan=((3, 50000), (8, 40000), (32, 20000), (256, 8000))):
     """Hex width of H as a distinguisher / leak about the message."""
     print("\n== width: hex length of H as an oracle ==")
-    print("  ~6% of digests lose leading hex digits; width may leak high message bits")
+    print("  H's ring is as wide as X, and X grows with the message, so the width")
+    print("  may leak high message bits; P(short) is the share below the widest seen")
     print(f"  {'B':>5} {'samples':>8} {'#widths':>8} {'H(width)':>9}"
           f" {'MI(width;top8)':>15} {'P(short)':>9}")
     for B, N in plan:
@@ -1041,7 +1057,8 @@ def section_width(plan=((3, 50000), (8, 40000), (32, 20000), (256, 8000))):
         short = sum(c for w, c in wc.items() if w < wmax) / N
         print(f"  {B:>5} {N:>8,} {len(wc):>8} {H_w:>9.2f} {mi:>15.3f} {100 * short:>8.1f}%")
     print("  MI near 0 => width independent of the top message byte;")
-    print("  large MI or many widths => a free distinguisher / leak")
+    print("  large MI or many widths => a free distinguisher / leak.  This MI is not")
+    print("  bias-corrected for small samples (B=256); lenleak compares it with shuffled labels")
 
 
 def section_interp(B=2, max_deg=6, train=400, test=200):
@@ -1129,8 +1146,7 @@ def section_invariant(B=3, N=5000):
     print(f"  P(bit agree) H(x) vs H(~x):        {100 * agree_c / total:.2f}% (ideal 50%)")
 
     # fixed-point / special-value search on a small domain slice
-    special = {"H==0": 0, "H==n0": 0, "H==n0*(2^(8B)-1)//255 approx tile-eq": 0}
-    # for full-block, tile of n0 at width w is not n0; check H == n0 as weak fixed point
+    special = {"H==0": 0, "H==n0": 0}
     slice_n = min(M, 20000)
     for n0 in range(slice_n):
         H = H_of(n0, B)
@@ -1410,19 +1426,21 @@ def section_rebound(B=2, t=16, inbound=4096, outbound=4096):
     expected = outbound * (1 - math.exp(-inbound / (1 << t)))
     print(f"  B={B}, leading {t} bits, inbound {inbound:,}, outbound {outbound:,}")
     print(f"  outbound hits on inbound table: {matches} (random expected ~{expected:.1f})")
-    print("  far above expected => inbound structure / clustering of leading bits")
+    print("  the expected count assumes uniform leading bits, but a digest printed without")
+    print("  leading zeros starts with a 1 bit, so random numbers of H's widths hit about as")
+    print("  often; only a rate above that would show clustering in FactHash")
 
 
 def section_kapguess(B=3, N=2000, guess_digits=2):
     """Hard: given H, guess the top tile digits (= top message hex digits) and
     recover candidate kappa = H XOR guessed_tile_prefix||?; score how often the
-    guessed kappa looks 'valid' (nonzero top digit, matches known parity)."""
+    guessed kappa looks 'valid' (matches kappa's known parity).  This is exact
+    for X = kappa XOR T; H = Fin(X), so it tests whether the final mix hides X."""
     print("\n== kapguess: recover kappa from H by guessing the tile prefix ==")
-    print("  H = kappa XOR tile; tile's top digits are the message's top hex digits.")
-    print("  brute a short prefix, build kappa_hat = H XOR (prefix||0..), test filters")
+    print("  X = kappa XOR tile, and the tile's top digits are the message's top hex digits.")
+    print("  brute a short prefix, build kappa_hat = H XOR (prefix||0..) as if H were X,")
+    print("  and test whether kappa_hat is even (kappa is even at a full block)")
     rng = random.Random(250)
-    # filters: kappa_hat top hex ≠ 0; kappa_hat even when we expect even (full-block
-    # often odd m — use: low bit of kappa_hat == 0 more often after right guess)
     right_prefix_even = 0
     wrong_prefix_even = 0
     right_n = wrong_n = 0
@@ -1457,7 +1475,8 @@ def section_kapguess(B=3, N=2000, guess_digits=2):
     print(f"  B={B}, guess top {guess_digits} hex digits, {N} messages")
     print(f"  P(kappa_hat even | true prefix)  = {right_prefix_even / right_n:.3f}")
     print(f"  P(kappa_hat even | wrong prefix) = {wrong_prefix_even / wrong_n:.3f}")
-    print("  a gap means the parity filter ranks the right tile prefix higher")
+    print("  a gap means the parity filter ranks the right tile prefix higher;")
+    print("  both near 0.5 => H does not expose kappa's parity")
 
 
 def section_popbias(plan=((2, None), (3, 50000), (8, 30000)), W=32):
@@ -1719,9 +1738,12 @@ def section_yoyo(B=2, t=12, N=1500):
             trials += 1
             if low(H_of(a2, B), t) == low(H_of(b2, B), t):
                 reconnect += 1
+    selfp = sum(a == b for a, b in pairs[:80])
     print(f"  B={B}, t={t}, {trials} yoyo steps from {min(len(pairs),80)} seed pairs")
     print(f"  reconnect rate {100 * reconnect / max(trials,1):.2f}%"
           f" (ideal ~{100 / (1 << t):.4f}% if independent)")
+    print(f"  {selfp} seed pairs are one message drawn twice, which always reconnects;"
+          f" that sets a floor of ~{100 * selfp / max(min(len(pairs), 80), 1):.1f}%")
 
 
 def section_funnel(B=3, N=5000):
@@ -1736,7 +1758,6 @@ def section_funnel(B=3, N=5000):
             continue
         surv["all"] += 1
         Ha, Hb = H_of(a, B), H_of(b, B)
-        # parity: same H bit0 only if same tiled low bit — require Ha&1 == Hb&1
         ok_p = (Ha & 1) == (Hb & 1)
         ok_8 = (Ha & 7) == (Hb & 7)
         ok_t = format(Ha, "x")[0] == format(Hb, "x")[0]
@@ -1749,6 +1770,8 @@ def section_funnel(B=3, N=5000):
     for k in ("parity", "mod8", "top", "all_filters"):
         print(f"  survive {k:>12}: {100 * surv[k] / n:.2f}%"
               f" (random ideal parity/mod8/top ~50%/12.5%/6.25%, joint ~0.4%)")
+    print("  a top hex digit is never 0 and favors small values (Benford), so 'top' and the")
+    print("  joint rate sit above 6.25% / 0.4% for any digest printed without leading zeros")
 
 
 def section_splice(B=4, N=2000, W=32):
@@ -1775,11 +1798,11 @@ def section_splice(B=4, N=2000, W=32):
 
 
 def section_densetop(plan=((3, 15000), (8, 10000), (32, 4000))):
-    """Hard: from H alone, estimate P(kappa top digit = 1) by undoing top tile
-    digit guesses — actually use: for each H, try all 16 msg top digits,
-    recover kappa top = H_top XOR guess; see if distribution matches known skew."""
-    print("\n== densetop: kappa top-digit skew visible from H ==")
-    print("  for each H, kappa_top = H_top XOR msg_top; avg over random msgs")
+    """Hard: kappa's top digit is 1 about a quarter of the time.  If H were
+    X = kappa XOR T, H_top XOR msg_top would be kappa's top digit and show that
+    skew.  H = Fin(X): see whether the skew survives the final mix."""
+    print("\n== densetop: kappa top-digit skew visible from H? ==")
+    print("  for each H, kappa_top_hat = H_top XOR msg_top (exact for X, a guess for H)")
     for B, N in plan:
         rng = random.Random(390 + B)
         hist = [0] * 16
@@ -1793,8 +1816,9 @@ def section_densetop(plan=((3, 15000), (8, 10000), (32, 4000))):
         p1 = hist[1] / N
         # entropy
         Hent = -sum((c / N) * math.log2(c / N) for c in hist if c)
-        print(f"  B={B}, {N:,}: P(kappa_top=1)={p1:.3f} (known ~0.25),"
-              f" entropy {Hent:.2f}/4 bits")
+        print(f"  B={B}, {N:,}: P(kappa_top_hat=1)={p1:.3f} (true kappa ~0.25; 1/16=0.0625"
+              f" if hidden), entropy {Hent:.2f}/4 bits")
+    print("  near 1/16 and ~4 bits => the final mix hides kappa's top-digit skew")
 
 
 def section_linearspan(B=3, W=24, nvecs=24):
@@ -1827,13 +1851,12 @@ def section_linearspan(B=3, W=24, nvecs=24):
 
 def section_stickyyoyo(B=2, t=12, pool_goal=40, trials_per_pos=80):
     """FactHash-specific: yoyo stickiness by nibble position.
-    Truncated collisions on H often survived a shared nibble flip (~14%).
-    Here: for each nibble index in the message hex, flip that nibble the same
-    way on both members of a truncated-collision pair; measure reconnect rate.
+    For each nibble index in the message hex, flip that nibble the same way on
+    both members of a truncated-collision pair; measure reconnect rate.
     Tile-aligned positions (period 2L hex) are the structural suspects."""
     print("\n== stickyyoyo: nibble positions that preserve truncated H collisions ==")
-    print("  builds on the yoyo finding; FactHash tiles message hex left-to-right,")
-    print("  so some nibble lanes may keep low(H) collisions under a shared flip")
+    print("  FactHash tiles message hex left-to-right, so some nibble lanes might")
+    print("  keep low(H) collisions under a shared flip")
     rng = random.Random(410)
     Lhex = 2 * B
     pool = {}
@@ -1842,7 +1865,9 @@ def section_stickyyoyo(B=2, t=12, pool_goal=40, trials_per_pos=80):
         tag = low(H_of(n0, B), t)
         pool.setdefault(tag, []).append(n0)
     pairs = [v[:2] for v in pool.values() if len(v) >= 2][:pool_goal]
-    print(f"  B={B}, t={t}, {len(pairs)} truncated-collision seed pairs")
+    selfp = sum(a == b for a, b in pairs)
+    print(f"  B={B}, t={t}, {len(pairs)} truncated-collision seed pairs,"
+          f" {selfp} of them one message drawn twice (always reconnects)")
     print(f"  {'nibble':>8} {'reconnect%':>12}  note")
     for nib in range(Lhex):
         hit = 0
@@ -1854,19 +1879,23 @@ def section_stickyyoyo(B=2, t=12, pool_goal=40, trials_per_pos=80):
         trials = len(pairs) * max(1, trials_per_pos // max(len(pairs), 1))
         rate = 100 * hit / trials
         note = "tile-lane" if nib % 2 == 0 else "tile-lane-lo"
-        # mark high stickiness
         if rate > 5:
             note += " STRONG"
         print(f"  {nib:>8} {rate:>11.2f}%  {note}")
-    print(f"  independent ideal ~{100 / (1 << t):.4f}%; large rates => sticky differential lane")
+    print(f"  independent ideal ~{100 / (1 << t):.4f}%; self-pairs alone give"
+          f" ~{100 * selfp / max(len(pairs), 1):.1f}%; only rates above that =>"
+          f" sticky differential lane")
 
 
 def section_tilerank(plan=((2, 8000, 400), (3, 12000, 600))):
     """FactHash-specific: order brute force by combining kapguess parity with
-    low-end (H mod 8) — both are real leaks from even-κ + left tile."""
+    low-end (H mod 8).  Both were leaks of X = kappa XOR T; kapguess and lowend
+    show the final mix hides them from H."""
     print("\n== tilerank: preimage search ordered by tile/κ filters ==")
     print("  score candidates by: (1) kappa_hat even under guessed top hex digits")
     print("  (2) H mod 8 consistency with tiled low digit — rank likely classes first")
+    print("  'found after' adds up only the classes that share the target's H&7, about")
+    print("  1/8 of the space, so it reads ~6% and ~3 bits even when H&7 says nothing")
     print(f"  {'B':>5} {'train':>8} {'targets':>8} {'found after':>12} {'bits saved':>11}")
     for B, train, test in plan:
         rng = random.Random(420 + B)
@@ -1920,14 +1949,15 @@ def section_tilerank(plan=((2, 8000, 400), (3, 12000, 600))):
         frac = s / test
         print(f"  {B:>5} {train:>8,} {test:>8,} {100 * frac:>11.1f}%"
               f" {math.log2(max(0.5 / max(frac, 1e-12), 1.0001)):>11.2f}")
-    print("  better than lowrank alone means the κ-even tile guess adds ranking power")
+    print("  ~3 bits is that accounting, not a shortcut: kapguess and lowend measure 0 here")
 
 
 def section_widthgap(B=3, N=8000, top_hex=2):
     """FactHash-specific: cross-width collision shape.
-    Lemma: if H(a)=H(b) with w(a)>w(b), the top (wa-wb) hex of κ(a) equal the
-    tiled top of a.  Hunt pairs where leading H digits look like a pure tile
-    of a (cancellation pattern) more often than random."""
+    Lemma: if X(a)=X(b) with w(a)>w(b), the top (wa-wb) hex of κ(a) equal the
+    tiled top of a.  Those digits cancel in X = κ XOR T, X is narrower, and
+    H's ring is as wide as X, so H is narrower too.  Check how often a short H
+    comes with that cancellation."""
     print("\n== widthgap: leading-cancellation pattern for unequal κ widths ==")
     print("  among messages whose H is shorter than typical, check whether the")
     print("  missing high digits are consistent with tiling the message prefix")
@@ -1944,7 +1974,6 @@ def section_widthgap(B=3, N=8000, top_hex=2):
         rows.append((n0, k, H, wk, wh))
     wmode = max(set(widths), key=widths.count)
     short = [r for r in rows if r[3] < wmode or r[4] < r[3]]
-    # for short H relative to kappa: top digits cancelled => top(κ)=top(tile)
     consist = 0
     checked = 0
     for n0, k, H, wk, wh in short:
@@ -1956,7 +1985,6 @@ def section_widthgap(B=3, N=8000, top_hex=2):
         checked += 1
         msg = n0.to_bytes(B, "big").hex()
         tile = (msg * ((wk // len(msg)) + 2))[:wk]
-        # cancelled top gap digits of κ should equal tile's top gap digits
         khex = format(k, "x").rjust(wk, "0")
         if khex[:gap] == tile[:gap]:
             consist += 1
@@ -1975,7 +2003,8 @@ def section_widthgap(B=3, N=8000, top_hex=2):
           f" ({100 * consist / max(checked,1):.1f}%)")
     print(f"  matches random fake prefix:     {control}/{checked}"
           f" ({100 * control / max(checked,1):.1f}%)")
-    print("  high real vs fake => width-gap lemma is visible operationally on H/κ")
+    print("  real above fake => a short H signals that κ's top digits cancelled the")
+    print("  message's; this is the width leak that rankboth prices (0.13 bits at B=256)")
 
 
 def section_shortL(plan=((8, 1, 2000), (16, 1, 1500), (32, 1, 1000), (8, 2, 1500))):
@@ -2002,7 +2031,9 @@ def section_shortL(plan=((8, 1, 2000), (16, 1, 1500), (32, 1, 1000), (8, 2, 1500
             pairs.append((n0 % 24, H & 7))
         mi = _mutual_info(pairs)
         print(f"  {B:>5} {L:>4} {even / N:>10.3f} {tile_ok / N:>14.3f} {mi:>18.3f}")
-    print("  P(Hbit0=tile) near 1 and large MI => short-L domain is the soft underbelly")
+    print("  P(Hbit0=tile) near 0.5 => the final mix hides kappa's parity here too.  The MI")
+    print("  column is a small-domain effect: L=1 has 256 messages, and a random function")
+    print("  of them scores about 0.65; L=2 (65,536 messages) scores 0")
 
 
 def section_fam2adic(B=3, N=6000, mods=(2, 6, 24, 120)):
@@ -2076,7 +2107,8 @@ def section_kaprank(B=3, N=3000):
     print(f"  B={B}, {N} messages")
     print(f"  mean rank of true prefix {mean_r:.2f} (ideal 8.50);"
           f" P(rank=1)={top1:.3f}, P(rank≤4)={top4:.3f}")
-    print("  mean << 8.5 => kapguess filters actually locate the tile prefix")
+    print("  mean << 8.5 => kapguess filters actually locate the tile prefix;")
+    print("  near 8.5 => H = Fin(X) hides the kappa structure these filters need")
 
 
 def section_phase8(B=3, N=40000):
@@ -2099,15 +2131,16 @@ def section_phase8(B=3, N=40000):
         pairs = buckets[phi]
         mi = _mutual_info(pairs)
         print(f"  {phi:>4} {len(pairs):>8,} {mi:>16.3f}")
-    print("  large MI on some φ only => phase-conditioned low-end attack")
+    print("  large MI on some φ only => phase-conditioned low-end attack; a phase with")
+    print("  ~200 samples scores 0.3-0.4 on independent data, so only large phases count")
 
 
 def section_periodL1(B=8, N=5000, L=1):
-    """Advanced: L=1 collision ⇒ (κa⊕κb) ≡ tile(a⊕b) (mod 255).
+    """Advanced: L=1 collision of X ⇒ (κa⊕κb) ≡ tile(a⊕b) (mod 255).
     Measure kill rate of random pairs by exact periodMod, and whether an
     H-only proxy (Ha⊕Hb mod 255 vs guessed tile) approximates it."""
     print("\n== periodL1: L=1 periodMod-255 collision sieve ==")
-    print("  exact: κa⊕κb ≡ period-2 tile of a⊕b (mod 255) is required for collision")
+    print("  exact: κa⊕κb ≡ period-2 tile of a⊕b (mod 255) is required for an X collision")
     rng = random.Random(530)
     exact_ok = proxy_ok = 0
     for _ in range(N):
@@ -2124,8 +2157,8 @@ def section_periodL1(B=8, N=5000, L=1):
         tile = (msg * ((wk // 2) + 2))[:wk]
         T = int(tile, 16)
         exact_ok += ((ka ^ kb) % 255) == (T % 255)
-        # H-only proxy: Ha⊕Hb should equal κ-xor ⊕ tile_msg_diff; without κ
-        # use Ha⊕Hb ≡ tile_of(a⊕b) mod 255 as a false-positive-prone test
+        # H-only proxy: the same test with Ha⊕Hb in place of κa⊕κb.  It would
+        # track the exact test only if H kept X's XOR structure.
         wh = max(len(format(Ha, "x")), len(format(Hb, "x")))
         tile_h = (msg * ((wh // 2) + 2))[:wh]
         proxy_ok += ((Ha ^ Hb) % 255) == (int(tile_h, 16) % 255)
@@ -2187,7 +2220,8 @@ def section_jointleak(B=8, N=8000):
         bits = max(0.0, math.log2(max(acc, 1e-12) / chance)) if acc > chance else 0.0
         print(f"  {name}: accuracy {100 * acc:.1f}% (chance {100 * chance:.1f}%)"
               f" → ~{bits:.2f} bits vs uniform")
-    print("  >0 bits => the stacked H oracle beats guessing without H")
+    print("  >0 bits => the stacked H oracle beats guessing without H.  The top-nibble")
+    print("  gain comes from the width; rankboth prices what it saves a search")
 
 
 def section_yoyopre(B=2, t=12, targets=40, budget=2000):
@@ -2195,7 +2229,7 @@ def section_yoyopre(B=2, t=12, targets=40, budget=2000):
     flip one message nibble at a time preferring moves that keep low(H) closer
     to the target tag; compare digests-to-hit vs pure random search."""
     print("\n== yoyopre: sticky-nibble truncated preimage search ==")
-    print("  exploit yoyo stickiness: local nibble moves that preserve low(H)")
+    print("  try local nibble moves that keep low(H) close to the target tag")
     rng = random.Random(550)
     Lhex = 2 * B
     yo_costs, rnd_costs = [], []
@@ -2233,13 +2267,15 @@ def section_yoyopre(B=2, t=12, targets=40, budget=2000):
           f" random {mean(rnd_costs):.0f}; ideal ~{1 << t}")
     print(f"  hit rate yoyo {sum(1 for c in yo_costs if c < budget)/targets:.2f};"
           f" random {sum(1 for c in rnd_costs if c < budget)/targets:.2f}")
-    print("  yoyo << random => sticky lanes speed truncated inversion")
+    print("  yoyo << random => sticky lanes speed truncated inversion;"
+          " both below ~4096 only because misses count as the budget")
 
 
 def section_hexrec(B=3, N=12000):
-    """Advanced: when H is shorter than modal κ width, cancelled top digits equal
-    the message tile prefix (width-gap).  From H alone + guessed width gap,
-    recover the top message hex digit better than densetop alone."""
+    """Advanced: when X is shorter than modal κ width, cancelled top digits equal
+    the message tile prefix (width-gap), and H's ring is as narrow as X.  From H
+    alone + guessed width gap, recover the top message hex digit better than
+    densetop alone."""
     print("\n== hexrec: recover msg top hex from short-H cancellation ==")
     print("  short digests: assume 1-digit cancellation, guess msg_top = κ_top_guess")
     rng = random.Random(560)
@@ -2259,24 +2295,15 @@ def section_hexrec(B=3, N=12000):
         dense_n += 1
         dense_right += dense_guess == true_top
         if wh < wmode:
-            # cancellation of (wmode-wh) digits: top of κ = top of tile = true_top
-            # so H's missing high digit was true_top; we don't see it — instead
-            # κ_top = true_top, and H_top = κ_{wh} digit. Use: most likely
-            # cancelled digit is true_top itself when gap=1: recover via
-            # msg_top ≈ mode of (htop XOR ktop_prior).  Operational attack:
-            # guess msg_top = htop XOR 1 still, but ALSO try msg_top such that
-            # extending H with msg_top yields even kappa_hat.
+            # Guess the cancelled top digit g; score the kappa_hat it implies
+            # (as if H were X) by evenness and a nonzero top digit.  Ties go
+            # to the smallest g.
             best_g, best_s = 0, -1
             gap = wmode - wh
             for g in range(16):
-                # pretend cancelled prefix is g (should equal msg tile = g)
-                # kappa_hat high = g || (H XOR tile_rest)
-                # score evenness of reconstructed κ̂ with tile = g repeated
                 full_w = wh + gap
                 tile = (format(g, "x") * (full_w + 1))[:full_w]
-                # reconstruct: κ = tile XOR (g_hex || H_padded)
                 Hpad = format(H, "x").rjust(full_w, "0")
-                # if cancellation, high digits of Hpad should be 0 and κ high = tile high
                 k_hat = int(tile, 16) ^ int(Hpad, 16)
                 sc = (1 if k_hat % 2 == 0 else 0) + (1 if format(k_hat, "x")[0] != "0" else 0)
                 if sc > best_s:
@@ -2288,7 +2315,8 @@ def section_hexrec(B=3, N=12000):
           f" (chance 6.25%)")
     print(f"  short-H cancellation guess: {100 * short_right / max(short_n,1):.1f}%"
           f" on {short_n} short digests")
-    print("  short >> densetop => width-gap gives a real message-hex recovery path")
+    print("  short above chance is the width leak: a short H means a small message, and the")
+    print("  guess leans to small digits.  rankboth prices it (0.13 bits at B=256)")
 
 
 def section_twinfilter(B=3, N=20000, t=16):
@@ -2329,7 +2357,9 @@ def section_twinfilter(B=3, N=20000, t=16):
     print(f"  P(low{t} collide | funnel)={surv_hit / max(surv_n,1):.6f}")
     print(f"  P(low{t} collide | random)={rnd_hit / max(rnd_n,1):.6f}"
           f" (ideal {ideal:.6f})")
-    print("  funnel >> random => filters enrich true truncated collisions")
+    print("  survivors already agree on H's low 3 bits, so their fair ideal is"
+          f" {8 * ideal:.6f}, not {ideal:.6f};")
+    print("  funnel >> that => filters enrich true truncated collisions")
 
 
 def section_reptile(B=4, W=32, t=20):
@@ -2378,7 +2408,8 @@ def section_reptile(B=4, W=32, t=20):
 
 def section_carrydiff(B=3, N=8000, W=16):
     """Advanced: κ is affine in n0 for fixed m; Δn0 = 2^k induces structured
-    carries through tile XOR.  Measure bias of low(ΔH) bit weights vs ideal."""
+    carries in X = κ XOR T.  Measure whether any bias reaches low(ΔH) through
+    the final mix."""
     print("\n== carrydiff: power-of-two Δn0 low-ΔH bias (carry/signed style) ==")
     rng = random.Random(590)
     print(f"  B={B}, {N} pairs, low {W} bits of ΔH")
@@ -2401,8 +2432,8 @@ def section_carrydiff(B=3, N=8000, W=16):
 def section_crosswidth(B=3, N=20000, suf=4):
     """Advanced: unequal-width attack shape — for pairs with wa>wb, measure
     how often the last `suf` hex digits of Ha equal Hb's last `suf` digits
-    (truncated suffix match).  Full width-gap collisions are exactly suffix
-    matches; related families may enrich them."""
+    (truncated suffix match).  Full width-gap collisions of X are exactly
+    suffix matches; related families may enrich them."""
     print("\n== crosswidth: unequal-width truncated-suffix match ==")
     print(f"  P(last {suf} hex of Ha == last {suf} of Hb | wa>wb)")
     rng = random.Random(600)
@@ -2477,10 +2508,13 @@ def _top2_signature(n0: int, L: int, B: int) -> int:
 def section_congrufilt(plan=((2, 20000), (3, 12000), (8, 6000))):
     """Advanced: κ mod (m+1) depends only on n0 and m (_cong_target).  Fast
     preimage reject: for a candidate n0' form κ̂ = H ⊕ T(n0') without running
-    the mix; accept only if κ̂ ≡ _cong_target(n0', m') (mod m'+1).  Measure P(accept | wrong n0') vs
-    P(accept | true), and MI(H mod 3; n0 mod 3)."""
+    the mix; accept only if κ̂ ≡ _cong_target(n0', m') (mod m'+1).  That is
+    exact if H were X = κ ⊕ T; H = Fin(X), so the true n0 passes only by
+    chance.  Measure P(accept | wrong n0') vs P(accept | true), and
+    MI(H mod 3; n0 mod 3)."""
     print("\n== congrufilt: κ mod (m+1) as a free wrong-n0 reject filter ==")
     print("  κ̂ = H⊕T(n0') over a small width window; accept iff congruence holds")
+    print("  (κ̂ = κ only if H were X; the final mix makes κ̂ a random value)")
 
     def accepts(H, n_cand, B, widths):
         msg = n_cand.to_bytes(B, "big").hex()
@@ -2502,7 +2536,6 @@ def section_congrufilt(plan=((2, 20000), (3, 12000), (8, 6000))):
         for _ in range(N):
             n0 = rng.randrange(M)
             H = H_of(n0, B)
-            # H may be shorter than κ after leading cancellation — try a few widths
             wh = len(format(H, "x"))
             widths = [wh + d for d in range(0, 4)]
             ok, mod = accepts(H, n0, B, widths)
@@ -2516,17 +2549,19 @@ def section_congrufilt(plan=((2, 20000), (3, 12000), (8, 6000))):
             mi_pairs.append((H % 3, n0 % 3))
         mean_mod = sum(mods) / N
         print(f"  B={B}, n={N}, mean m+1={mean_mod:.1f}")
-        print(f"  P(accept | true n0) ={true_ok/N:.4f} (must be 1)")
+        print(f"  P(accept | true n0) ={true_ok/N:.4f} (1 if H were X)")
         print(f"  P(accept | wrong n0)={wrong_ok/N:.4f}"
               f" (ideal ~{1/mean_mod:.4f} per width; a few widths raise this)")
         print(f"  MI(H mod 3; n0 mod 3)={_mutual_info(mi_pairs):.3f} bits (ideal 0)")
-    print("  wrong near ideal => free reject is sound; wrong >> ideal => leak")
+    print("  true ≈ wrong => the filter cannot tell the real message apart: no reject,"
+          " no leak")
 
 
 def section_lowjrec(B=3, N=800, jbits=(4, 8)):
     """Advanced: do the low bits of κ, over a slice sharing n0's high bits,
     sieve the tile's low digit?  Attack: try each last-hex tile digit g; form
-    κ̂_low = (H ⊕ g) mod 2^j; accept g if some n0' that shares n0's high bits
+    κ̂_low = (H ⊕ g) mod 2^j (exact if H were X = κ ⊕ T; H = Fin(X));
+    accept g if some n0' that shares n0's high bits
     (vary only the low j bits) has model_kappa(n0') ≡ κ̂_low (mod 2^j).
     Measure survivors and mean rank of the true last hex digit."""
     print("\n== lowjrec: low-j κ formula as a tile low-digit sieve ==")
@@ -2652,12 +2687,13 @@ def section_mslice(B=3, bases=40, W=24):
 
 
 def section_limbrep(plan=((3, 40000), (8, 30000), (32, 12000))):
-    """Advanced: T is periodic with period 2L hex, so H_i ⊕ H_{i+1} = κ_i ⊕ κ_{i+1}
-    (the message limb cancels).  Consecutive digest limbs therefore inherit
-    whatever dependence κ limbs have.  Measure MI on low-8-bit limb slices
-    (enough samples to debias) and bit-correlation of (limb0⊕limb1) vs random."""
+    """Advanced: T is periodic with period 2L hex, so X_i ⊕ X_{i+1} = κ_i ⊕ κ_{i+1}
+    (the message limb cancels).  Consecutive limbs of X therefore inherit
+    whatever dependence κ limbs have.  H = Fin(X): measure whether H's limbs
+    still do, by MI on low-8-bit limb slices and bit-correlation of
+    (limb0⊕limb1) vs random."""
     print("\n== limbrep: consecutive H limb dependence (tile cancels in diffs) ==")
-    print("  H_i⊕H_{i+1}=κ_i⊕κ_{i+1}; correlated κ limbs => H limb MI > 0")
+    print("  X_i⊕X_{i+1}=κ_i⊕κ_{i+1}; does any κ limb dependence reach H's limbs?")
     for B, N in plan:
         rng = random.Random(650 + B)
         Lhex = 2 * B
@@ -2688,21 +2724,24 @@ def section_limbrep(plan=((3, 40000), (8, 30000), (32, 12000))):
         # worst bit bias away from 1/2
         worst = max(abs(xor_bits[i] / usable - 0.5) for i in range(8)) if usable else 0
         worst_r = max(abs(rnd_bits[i] / usable - 0.5) for i in range(8)) if usable else 0
-        print(f"  B={B}, usable {usable}/{N}: MI(H limbs)={mi:.3f} (both are fns of n0);"
-              f" limbXOR bit-bias {100*worst:.2f}% (rnd {100*worst_r:.2f}%)"
-              f" — limbXOR = κ0⊕κ1, tile-free")
-    print("  limbXOR bias >> rnd => κ limb dependence; MI alone is not a break")
+        print(f"  B={B}, usable {usable}/{N}: MI(H limbs)={mi:.3f};"
+              f" limbXOR bit-bias {100*worst:.2f}% (rnd {100*worst_r:.2f}%)")
+    print("  limbXOR bias >> rnd => κ limb dependence reaches H.  The MI column is")
+    print("  estimator bias on a 256x256 table: independent random bytes score the same")
+    print("  (0.71 at 40,000 samples, 0.96 at 30,000, 1.96 at 12,000)")
 
 
 def section_deltaphase(B=3, N=12000, t=12):
-    """Derive the power-of-two low-ΔH law, phase-condition it, then price
-    short-L ordered search and truncated-tag inversion / collision work.
+    """Derive the power-of-two low-ΔX law, then test it on H by width phase,
+    then price short-L ordered search and truncated-tag inversion / collision
+    work.
 
     Law under test: when κ(x) and κ(x⊕2^k) are both even (the common case),
-        (H(x) ⊕ H(x⊕2^k)) & 7  ==  (T(x) ⊕ T(x⊕2^k)) & 7
-    because H = κ ⊕ T and the low 3 bits of two even κ values XOR to 0 mod 2
-    often enough that the tile difference dominates small k.  Stratify by
-    φ = w(H) mod 2B.  Then measure attack prices that use the law."""
+        (X(x) ⊕ X(x⊕2^k)) & 7  ==  (T(x) ⊕ T(x⊕2^k)) & 7
+    because X = κ ⊕ T and the low 3 bits of two even κ values XOR to 0 mod 2
+    often enough that the tile difference dominates small k.  Parts 1 and 2
+    compute X itself.  Part 3 asks whether the law reaches H = Fin(X),
+    stratified by φ = w(H) mod 2B.  Part 4 prices attacks that would use it."""
     print("\n== deltaphase: power-of-two low-ΔH law + phase + attack prices ==")
     rng = random.Random(710)
     Lhex = 2 * B
@@ -2713,14 +2752,14 @@ def section_deltaphase(B=3, N=12000, t=12):
         # last hex digit of the left-tiled message of width w
         return int(msg[(w - 1) % len(msg)], 16) & 7
 
-    # --- Part 1: derive / check the low-ΔH law ---
-    print("  -- law: (ΔH & 7) vs (ΔT & 7) for Δn0 = 2^k --")
+    # --- Part 1: derive / check the low-ΔX law ---
+    print("  -- law on X = κ⊕T (before the final mix): (ΔX & 7) vs (ΔT & 7), Δn0 = 2^k --")
     print(f"  {'k':>3} {'α':>8} {'both_even':>10} {'law_hold':>10}"
-          f" {'P(ΔH&7=0)':>11} {'P(ΔT&7=0)':>11} {'ideal':>7}")
+          f" {'P(ΔX&7=0)':>11} {'P(ΔT&7=0)':>11} {'ideal':>7}")
     law_rows = []
     for k in range(0, 8 * B, max(1, (8 * B) // 6)):
         alpha = 1 << k
-        both = hold = zH = zT = 0
+        both = hold = zX = zT = 0
         n = 0
         for _ in range(N):
             x = rng.randrange(M)
@@ -2729,26 +2768,26 @@ def section_deltaphase(B=3, N=12000, t=12):
                 continue
             kx = model_kappa(x, B, B)
             ky = model_kappa(y, B, B)
-            Hx = tile_xor(kx, x.to_bytes(B, "big").hex())
-            Hy = tile_xor(ky, y.to_bytes(B, "big").hex())
-            Tx, Ty = (Hx ^ kx) & 7, (Hy ^ ky) & 7
-            dH = (Hx ^ Hy) & 7
+            Xx = tile_xor(kx, x.to_bytes(B, "big").hex())
+            Xy = tile_xor(ky, y.to_bytes(B, "big").hex())
+            Tx, Ty = (Xx ^ kx) & 7, (Xy ^ ky) & 7
+            dX = (Xx ^ Xy) & 7
             dT = (Tx ^ Ty) & 7
             n += 1
-            zH += dH == 0
+            zX += dX == 0
             zT += dT == 0
             if (kx % 2 == 0) and (ky % 2 == 0):
                 both += 1
-                if dH == dT:
+                if dX == dT:
                     hold += 1
-        law_rows.append((k, alpha, both, hold, zH, zT, n))
+        law_rows.append((k, alpha, both, hold, zX, zT, n))
         print(f"  {k:>3} {alpha:#8x} {both / max(n,1):>10.3f}"
               f" {hold / max(both,1):>10.3f}"
-              f" {zH / max(n,1):>11.4f} {zT / max(n,1):>11.4f} {1/8:>7.4f}")
+              f" {zX / max(n,1):>11.4f} {zT / max(n,1):>11.4f} {1/8:>7.4f}")
 
-    # Exact identity from H=κ⊕T: ΔH&7 = (Δκ&7)⊕(ΔT&7) with T recovered as H⊕κ.
-    # Approximate law ΔH&7=ΔT&7 holds iff (Δκ&7)=0 among both-even pairs.
-    print("  -- identity split (both-even only, α=0x10) --")
+    # --- Part 2: exact identity from X=κ⊕T: ΔX&7 = (Δκ&7)⊕(ΔT&7) with T recovered as X⊕κ.
+    # Approximate law ΔX&7=ΔT&7 holds iff (Δκ&7)=0 among both-even pairs.
+    print("  -- identity split on X (both-even only, α=0x10) --")
     alpha = 0x10
     exact = via_k = dk0 = n_be = same_w = 0
     for _ in range(N):
@@ -2757,11 +2796,11 @@ def section_deltaphase(B=3, N=12000, t=12):
         kx, ky = model_kappa(x, B, B), model_kappa(y, B, B)
         if (kx % 2) or (ky % 2):
             continue
-        Hx = tile_xor(kx, x.to_bytes(B, "big").hex())
-        Hy = tile_xor(ky, y.to_bytes(B, "big").hex())
-        wx, wy = len(format(Hx, "x")), len(format(Hy, "x"))
-        Tx, Ty = (Hx ^ kx) & 7, (Hy ^ ky) & 7
-        dH = (Hx ^ Hy) & 7
+        Xx = tile_xor(kx, x.to_bytes(B, "big").hex())
+        Xy = tile_xor(ky, y.to_bytes(B, "big").hex())
+        wx, wy = len(format(Xx, "x")), len(format(Xy, "x"))
+        Tx, Ty = (Xx ^ kx) & 7, (Xy ^ ky) & 7
+        dX = (Xx ^ Xy) & 7
         dT = (Tx ^ Ty) & 7
         dK = (kx ^ ky) & 7
         n_be += 1
@@ -2769,17 +2808,18 @@ def section_deltaphase(B=3, N=12000, t=12):
             same_w += 1
         if dK == 0:
             dk0 += 1
-        if dH == dT:
+        if dX == dT:
             exact += 1
-        if dH == (dK ^ dT):
+        if dX == (dK ^ dT):
             via_k += 1
     print(f"  both-even n={n_be} (same width {same_w}):"
           f" P(Δκ&7=0)={dk0 / max(n_be,1):.4f};"
-          f" P(ΔH&7=ΔT&7)={exact / max(n_be,1):.4f};"
-          f" P(ΔH&7=(Δκ&7)⊕(ΔT&7))={via_k / max(n_be,1):.4f} (must be 1)")
+          f" P(ΔX&7=ΔT&7)={exact / max(n_be,1):.4f};"
+          f" P(ΔX&7=(Δκ&7)⊕(ΔT&7))={via_k / max(n_be,1):.4f} (must be 1)")
 
-    # --- Part 2: phase-condition the bias ---
-    print("  -- phase φ = w(H) mod 2B: P(ΔH&7=0) for α=0x10 --")
+    # --- Part 3: does the law reach H?  Phase-condition it ---
+    print("  -- on the published H, by phase φ = w(H) mod 2B: P(ΔH&7=0) for α=0x10 --")
+    print("  (ideal 0.125; 'HIGH' would mean the X law survives the final mix)")
     print(f"  {'φ':>4} {'n':>8} {'P(ΔH&7=0)':>12} {'P(law)':>10} {'MI hint':>8}")
     phase = {}
     for _ in range(N * 2):
@@ -2801,10 +2841,12 @@ def section_deltaphase(B=3, N=12000, t=12):
         print(f"  {phi:>4} {n:>8,} {z7 / max(n,1):>12.4f} {law / max(n,1):>10.4f}"
               f" {'HIGH' if z7 / max(n,1) > 0.25 else 'low':>8}")
 
-    # --- Part 3a: price short-L ordered search ---
+    # --- Part 4a: price short-L ordered search ---
     # For L=1 inside block B=8: rank n0 by how well H&7 matches tiled digit under
     # observed width phase; report mean fraction of space searched.
     print("  -- price short-L (L=1 in B=8): ordered by H&7 vs tile --")
+    print("  (training hashes ~8,000 of the 256 one-byte messages, so the table holds")
+    print("  each one's digest: memorized brute force, not a shortcut)")
     B_s, L_s, train, test = 8, 1, 8000, 1500
     from collections import Counter
     # learn P(n0 | H&7, φ) roughly via counts of (H&7, φ) -> n0
@@ -2838,7 +2880,7 @@ def section_deltaphase(B=3, N=12000, t=12):
     print(f"  L=1,B=8: found after {100 * frac:.1f}% of space"
           f" (random 50%); ~{bits:.2f} bits saved")
 
-    # --- Part 3b: price truncated-tag attacks ---
+    # --- Part 4b: price truncated-tag attacks ---
     # (i) filtered birthday: only keep messages with a fixed H&7 class
     # (ii) sticky reconnect rate reused as truncated differential probability
     print(f"  -- price truncated tag (t={t}): filtered birthday + sticky Δ --")
@@ -2861,6 +2903,7 @@ def section_deltaphase(B=3, N=12000, t=12):
     print(f"  P(low{t} collide | same H&7)   ="
           f" {filt_hit / max(filt_n,1):.6f}"
           f"  enrichment x{ (filt_hit / max(filt_n,1)) / max(raw_hit / max(raw_n,1), 1e-12):.2f}")
+    print("  (same H&7 already fixes 3 of the t bits, so x8 is what a random hash gives)")
 
     # sticky price: expected reconnect under shared α=0x10 flip from a
     # truncated-collision seed (work factor vs independent 2^{-t})
@@ -2869,19 +2912,18 @@ def section_deltaphase(B=3, N=12000, t=12):
         n0 = rng.randrange(M)
         pool.setdefault(low(H_of(n0, B), t), []).append(n0)
     pairs = [v[:2] for v in pool.values() if len(v) >= 2][:40]
+    selfp = sum(a == b for a, b in pairs)
     recon = trials = 0
     for a, b in pairs:
         for _ in range(20):
-            # shared low-byte nibble-ish flip in the sticky regime
             dlt = rng.randrange(1, 16) << 4  # α in {0x10..0xf0}
             trials += 1
             if low(H_of(a ^ dlt, B), t) == low(H_of(b ^ dlt, B), t):
                 recon += 1
     rate = recon / max(trials, 1)
     print(f"  sticky reconnect (shared Δ∈0x10..0xf0): {100 * rate:.2f}%"
-          f" vs ideal {100 * ideal:.4f}%")
-    if rate > ideal:
-        print(f"  truncated differential advantage ~{rate / ideal:.0f}x over random")
+          f" vs ideal {100 * ideal:.4f}%; {selfp} of {len(pairs)} seed pairs are one"
+          f" message twice (always reconnect)")
     # truncated preimage: random search vs H&7-filtered search
     targets = 30
     budget = 1 << (t - 1)
@@ -2912,9 +2954,8 @@ def section_deltaphase(B=3, N=12000, t=12):
         filt_costs.append(evals)
     print(f"  trunc-preimage t={t}: avg digests random {sum(rnd_costs)/targets:.0f},"
           f" H&7-filtered {sum(filt_costs)/targets:.0f}"
-          f" (ideal ~{1 << t})")
-    print("  law hold near 1 + phase HIGH + bits saved / enrichment"
-          " => combiner edge is priced; near ideal => no extra trail")
+          f" (ideal ~{1 << t}; both capped at {budget}, so misses pull the average down)")
+    print("  the X law holds only on X; on H every phase reads ~0.125 => no extra trail")
 
 
 def section_bfopt(B=2, trials=40, budget=None):
@@ -2943,14 +2984,14 @@ def section_bfopt(B=2, trials=40, budget=None):
         return tag
 
     # --- 1) Stacked cheap reject (must keep true n0 with high probability) ---
-    # Sound preimage filter: given H and candidate n0', form κ̂ = H⊕T(n0') and
-    # check properties true κ always satisfies.  Reject only when true rarely fails.
-    print("  -- 1) stacked cheap reject (κ̂ = H⊕T(n0'); parity + top-hex≠0) --")
+    # Given H and candidate n0', form κ̂ = H⊕T(n0') (κ itself only if H were X)
+    # and check properties true κ satisfies: nonzero top digit, about H's bit
+    # length.  Reject only when true rarely fails.
+    print("  -- 1) stacked cheap reject (κ̂ = H⊕T(n0'); top-hex≠0 + bit length) --")
 
     def cheap_accept(H, n_cand):
         msg = n_cand.to_bytes(B, "big").hex()
         wh = len(format(H, "x"))
-        # try a few widths around |H| (leading cancellation)
         for dw in range(0, 3):
             w = wh + dw
             tile = (msg * (w // len(msg) + 2))[:w]
@@ -2960,9 +3001,6 @@ def section_bfopt(B=2, trials=40, budget=None):
             top = format(k_hat, "x")[0]
             if top == "0":
                 continue
-            # κ is almost always even on full-block mixes? use: accept if even OR odd
-            # (parity alone is weak). Stack: top≠0 already; add κ̂ % 2 == H%2 proxy no.
-            # Use congruence-free soft stack: top≠0 and k_hat bitlength ~ |H|.
             if abs(k_hat.bit_length() - H.bit_length()) <= 4:
                 return True
         return False
@@ -3111,7 +3149,6 @@ def section_bfopt(B=2, trials=40, budget=None):
                 continue
             Hc, Hn = H_of(cur, B), H_of(nxt, B)
             dH = (Hc ^ Hn) & 7
-            # predict tile-ish: accept move if low3 of ΔH is 0 more often helps?
             # Prefer moves that reduce Hamming; break ties with ΔH&7==0
             c = popcount(low(Hn, Wwalk) ^ target)
             if c < best or (c == best and dH == 0 and rng.random() < 0.7):
@@ -3164,8 +3201,8 @@ def section_bfopt(B=2, trials=40, budget=None):
                 n_cand = (hi << (8 * (B - hb))) | lo
                 # cheap features from candidate alone + target low bits
                 msg = n_cand.to_bytes(B, "big").hex()
-                # use target width only (no full H_of in scorer — approximate via
-                # expected tile against Ht's known low bits / parity)
+                # no full H_of in the scorer: tile vs Ht's low bits and the
+                # parity of κ̂ = Ht ⊕ tile (κ only if Ht were X)
                 wh = len(format(Ht, "x"))
                 tile = (msg * (wh // len(msg) + 2))[:wh]
                 k_hat = int(tile, 16) ^ Ht
@@ -3233,8 +3270,11 @@ def section_bfopt(B=2, trials=40, budget=None):
         avg_o = sum(ord_costs) / max(len(ord_costs), 1)
         bits_ord = math.log2(max(avg_b / max(avg_o, 1), 1.0))
         print(f"  B={B} M={M}: blind avg checks {avg_b:.0f},"
-              f" filter-ordered {avg_o:.0f}; bits={bits_ord:.2f}"
-              f"  [{verdict('ordered_exhaustive', bits_ord)}]")
+              f" filter-ordered {avg_o:.0f}; bits={bits_ord:.2f} by that count")
+        print("  the ordering computes H for every candidate first (and scores"
+              " H&7 == Ht&7), so its real")
+        print(f"  cost is all {M} digests: no shortcut"
+              f"  [{verdict('ordered_exhaustive', 0.0)}]")
     else:
         print(f"  skip exhaustive (M={M} too large)")
         verdicts.append(("ordered_exhaustive", 0.0, False))
@@ -3317,6 +3357,8 @@ def section_bfmore(B=2, trials=30):
         print(f"  width classes {len(by_w)}; mean class size {mean_bucket:.0f}/{M}")
         print(f"  avg checks {avg:.0f} (blind {blind:.0f}); bits={bits:.2f}"
               f"  [{verdict('width_sieve', bits)}]")
+        print(f"  (the classes come from hashing all {M} messages first; without that"
+              " table the width leak is worth what rankboth measures)")
     else:
         print("  skip (M too large)")
         verdicts.append(("width_sieve", 0.0, False))
@@ -3371,9 +3413,10 @@ def section_bfmore(B=2, trials=30):
         verdicts.append(("m_band_all", 0.0, False))
 
     # --- 3) Residue-class attack via κ mod (m+1) = _cong_target(n0, m) ---
-    # For each candidate: form κ̂=H⊕T(n0') at width |H|; accept class if
-    # congruence holds; only then count as a "serious" check.  Measure how
-    # many full H_of verifies until hit when skipping failed congruence.
+    # For each candidate: form κ̂=H⊕T(n0') at width |H| (κ only if H were X);
+    # accept class if congruence holds; only then count as a "serious" check.
+    # Measure how many full H_of verifies until hit when skipping failed
+    # congruence.
     print("  -- 3) residue / congruence skip (κ̂ mod m+1 fixed by n0, m) --")
     cong_costs = []
     for _ in range(trials):
@@ -3405,7 +3448,10 @@ def section_bfmore(B=2, trials=30):
     bits_c = math.log2(max(blind / max(avg_c, 1), 1.0))
     print(f"  avg full verifies until hit {avg_c:.0f} (blind {blind:.0f});"
           f" bits={bits_c:.2f}  [{verdict('congruence_skip', bits_c)}]")
-    print("  (cheap congruence tests still touch every n0; bits count verifies only)")
+    print(f"  (cheap congruence tests still touch every n0; bits count verifies only."
+          f" Only {len(cong_costs)}/{trials}")
+    print("   trials kept the true message; the filter rejects it otherwise (see"
+          " congrufilt), so this is a random filter)")
 
     # --- 4) HDigitTree structured search work vs blind ---
     print("  -- 4) factoradic digit-tree search on H (HDigitTree) --")
@@ -3579,8 +3625,8 @@ def section_bfmore(B=2, trials=30):
     else:
         verdicts.append(("trunc_dict_lift", 0.0, False))
 
-    # --- 8) Fixed-point scan: n0 where model_kappa(n0) == Ht ⊕ T(n0) with
-    #         early abort on κ̂ top-digit mismatch (prefix tile) ---
+    # --- 8) Fixed-point scan: n0 where model_kappa(n0) == Ht ⊕ T(n0) (as if Ht
+    #         were X) with early abort on κ̂ top-digit mismatch (prefix tile) ---
     print("  -- 8) peel-and-scan (reject if κ̂ top hex impossible for m) --")
     peel_costs = []
     for _ in range(trials):
@@ -4129,8 +4175,8 @@ def section_bfx(B=2, trials=24, budget=None):
 
     # ========== 9) Guess-and-determine: top msg nibble + m → constrain low ==========
     print("  -- 9) guess-and-determine (top hex nibble × m → sieve low) --")
-    # Guess top message hex digit g in 0..15; form expected top κ from H⊕g;
-    # keep n0 with that top nibble; among them BF. bits = log2(16) if uniform only.
+    # Guess top message hex digit g in 0..15; form κ̂ = H⊕(g||g..) (κ only if H
+    # were X); keep n0 with that top nibble; among them BF.
     gd_costs = []
     for _ in range(trials):
         secret = rng.randrange(M)
@@ -4176,7 +4222,7 @@ def section_bfx(B=2, trials=24, budget=None):
 
     # ========== 10) Block-integer N bounds from |H| / κ size ==========
     print("  -- 10) N-bounds from digest width (restrict n0 via κ size) --")
-    # κ ≈ size of H (same width usually). κ ~ n0 * (P-2m) grows with n0.
+    # H's ring is as wide as X, and κ ~ n0 * (P-2m) grows with n0.
     # Map width -> approximate n0 ranges from training; search only those.
     from collections import defaultdict
     w_to_n = defaultdict(list)
@@ -4559,14 +4605,16 @@ def section_fixsolve(B=2, trials=30, free_bytes=1):
           f" bits vs full BF={bits:.2f}")
     print(f"  wrong-prefix full hits {false_prefix_hits}/{false_trials}"
           f" (ideal 0; >0 means ambiguous prefixes)")
-    if bits >= 8 and false_prefix_hits == 0:
-        print("  [structure — free suffix search beats full BF]")
+    print(f"  the true {fixed} high byte(s) are given, so saving ~{8 * fixed} bits is"
+          " what knowing them is worth;")
+    if false_prefix_hits == 0:
+        print("  [no free lunch — wrong prefixes never match, so the prefix must be searched too]")
     else:
-        print("  [no free lunch — still need the right prefix / full search]")
+        print("  [ambiguous prefixes — a wrong prefix matched H; inspect]")
 
 
 def section_low3hist(B=3, N=50000):
-    """Easy: H&7 histogram — prices the known low-3 combiner leak."""
+    """Easy: H&7 histogram — X&7 is biased by κ mod 8; does H&7 show it?"""
     print("\n== low3hist: H&7 histogram vs uniform ==")
     rng = random.Random(1301)
     M = 256 ** B
@@ -4594,7 +4642,9 @@ def section_widthphi(B=3, N=40000):
     chi = sum((c - exp) ** 2 / exp for c in hist)
     print(f"  B={B}, n={N}, mod={mod}: chi2={chi:.1f} (ideal≈{mod - 1})")
     print(f"  phases {hist}")
-    print(f"  [{'BIAS' if chi > 3 * mod else 'ok'}]")
+    print(f"  [{'BIAS' if chi > 3 * mod else 'ok'}] — digest widths cluster around a few"
+          " values, so φ is never uniform;")
+    print("  this is a fact about H alone, not about the message (see lenleak for that)")
 
 
 def section_topnib(B=3, N=30000):
@@ -4614,6 +4664,8 @@ def section_topnib(B=3, N=30000):
     mi = _mutual_info(pairs)
     print(f"  B={B}, n={N}: P(topH==topMsg)={agree/N:.4f} (ideal 1/16={1/16:.4f});"
           f" MI={mi:.3f} bits  [{'BIAS' if mi > 0.05 else 'ok'}]")
+    print("  a bias here is the width leak (H's top digit depends on its ring width);"
+          " rankboth prices it")
 
 
 def section_pow2d7(B=3, N=12000):
@@ -4640,7 +4692,8 @@ def section_pow2d7(B=3, N=12000):
 
 
 def section_limb8(B=3, N=20000):
-    """Easy: low-byte bias of consecutive hex-limb XOR (tile cancels → κ limbs)."""
+    """Easy: low-byte bias of consecutive hex-limb XOR (in X the tile cancels,
+    leaving κ limbs; does any of that reach H?)."""
     print("\n== limb8: low byte of H-limb0 ⊕ H-limb1 ==")
     rng = random.Random(1305)
     M = 256 ** B
@@ -4663,7 +4716,8 @@ def section_limb8(B=3, N=20000):
 
 
 def section_kapevenH(B=3, N=30000):
-    """Easy: P(H bit0 == last tile hex bit0) — even-κ proxy on full blocks."""
+    """Easy: P(H bit0 == last tile hex bit0).  κ is even on full blocks, so
+    this is 1 for X; it tests whether the final mix hides that."""
     print("\n== kapevenH: H bit0 vs tile low bit (even-κ proxy) ==")
     rng = random.Random(1306)
     M = 256 ** B
@@ -4675,8 +4729,8 @@ def section_kapevenH(B=3, N=30000):
         w = len(format(H, "x"))
         tile_bit = int(msg[(w - 1) % len(msg)], 16) & 1
         agree += 1 if (H & 1) == tile_bit else 0
-    print(f"  B={B}, n={N}: P(agree)={agree/N:.4f} (ideal 0.5 if κ odd half the time;"
-          f" >>0.5 => κ even often)  [{'BIAS' if agree/N > 0.6 else 'ok'}]")
+    print(f"  B={B}, n={N}: P(agree)={agree/N:.4f} (1 for X since κ is even; 0.5 if the"
+          f" final mix hides it)  [{'BIAS' if agree/N > 0.6 else 'ok'}]")
 
 
 def section_phasebias(B=3, N=40000):
@@ -4752,6 +4806,7 @@ def section_stickyalpha(B=2, t=12, pool_goal=30, trials_per=25):
         n0 = rng.randrange(M)
         pool.setdefault(low(H_of(n0, B), t), []).append(n0)
     pairs = [v[:2] for v in pool.values() if len(v) >= 2][:pool_goal]
+    selfp = sum(a == b for a, b in pairs)
     recon = trials = 0
     for a, b in pairs:
         for _ in range(trials_per):
@@ -4761,9 +4816,12 @@ def section_stickyalpha(B=2, t=12, pool_goal=30, trials_per=25):
                 recon += 1
     rate = recon / max(trials, 1)
     ideal = 1.0 / (1 << t)
+    floor = selfp / max(len(pairs), 1)
     print(f"  B={B}, t={t}: reconnect {100*rate:.3f}% vs ideal {100*ideal:.4f}%;"
           f" x{rate/max(ideal,1e-15):.1f}"
-          f"  [{'sticky' if rate > 4 * ideal else 'ok'}]")
+          f"  [{'sticky' if rate > floor + 4 * ideal else 'ok'}]")
+    print(f"  {selfp} of {len(pairs)} seed pairs are one message drawn twice (always"
+          f" reconnect), so {100 * floor:.1f}% is the floor")
 
 
 def section_shortL7(B=8, L=1, train=6000, test=1200):
@@ -4791,7 +4849,10 @@ def section_shortL7(B=8, L=1, train=6000, test=1200):
     frac = sum(ranks) / max(len(ranks), 1)
     bits = math.log2(max(0.5 / max(frac, 1e-12), 1.0001))
     print(f"  L={L},B={B}: found after {100*frac:.1f}% (blind 50%);"
-          f" ~{bits:.2f} bits ranking  [{'leak' if bits > 1 else 'weak'}]")
+          f" ~{bits:.2f} bits ranking")
+    print(f"  [memorized: training hashes {train:,} draws of the {256 ** L} messages, so the"
+          " table holds each digest;")
+    print("   that is brute force done in advance, not a shortcut]")
 
 
 def section_peel1(B=3, N=4000):
@@ -4844,13 +4905,15 @@ def section_limbmi(B=3, N=20000):
         b = int(hx[Lhex:2 * Lhex], 16) & 0xFF
         pairs.append((a, b))
     mi = _mutual_info(pairs) if pairs else 0.0
-    print(f"  B={B}, pairs={len(pairs)}: MI={mi:.4f} bits (ideal ~0 for independent);"
-          f" [{'dep' if mi > 0.05 else 'ok'}]")
+    print(f"  B={B}, pairs={len(pairs)}: MI={mi:.4f} bits")
+    print("  (estimator bias on a 256x256 table: independent random bytes score ~1.38 at"
+          " 20,000 pairs, so only values well above that mean dependence)")
 
 
 def section_dTrecover(B=3, N=8000):
-    """Med: under α=0x10, check ΔH&7 == ΔT&7 among both-even κ (deltaphase law)."""
-    print("\n== dTrecover: recover ΔT&7 from ΔH&7 when κ both even ==")
+    """Med: under α=0x10, check ΔX&7 == ΔT&7 among both-even κ (deltaphase law).
+    This runs on X = κ ⊕ T, not on H; deltaphase shows the law does not reach H."""
+    print("\n== dTrecover: recover ΔT&7 from ΔX&7 when κ both even (X, not H) ==")
     rng = random.Random(1314)
     M = 256 ** B
     alpha = 0x10
@@ -4862,13 +4925,13 @@ def section_dTrecover(B=3, N=8000):
         if (kx % 2) or (ky % 2):
             continue
         both += 1
-        Hx = tile_xor(kx, x.to_bytes(B, "big").hex())
-        Hy = tile_xor(ky, y.to_bytes(B, "big").hex())
-        dH = (Hx ^ Hy) & 7
-        dT = ((Hx ^ kx) ^ (Hy ^ ky)) & 7
-        hold += 1 if dH == dT else 0
-    print(f"  B={B}, α=0x10: both-even {both}, law hold {hold/max(both,1):.4f}"
-          f" (want ≈1)  [{'law' if both and hold/both > 0.95 else 'weak'}]")
+        Xx = tile_xor(kx, x.to_bytes(B, "big").hex())
+        Xy = tile_xor(ky, y.to_bytes(B, "big").hex())
+        dX = (Xx ^ Xy) & 7
+        dT = ((Xx ^ kx) ^ (Xy ^ ky)) & 7
+        hold += 1 if dX == dT else 0
+    print(f"  B={B}, α=0x10: both-even {both}, law hold on X {hold/max(both,1):.4f}"
+          f" (≈1 would make it exact)  [{'law' if both and hold/both > 0.95 else 'weak'}]")
 
 
 def section_congorder(B=2, trials=20):
@@ -4908,8 +4971,9 @@ def section_congorder(B=2, trials=20):
 
 
 def section_kaplow(B=3, N=5000):
-    """Hard: assume κ≡0 (mod 8) ⇒ T&7=H&7; sieve messages whose tile matches."""
-    print("\n== kaplow: even-κ⇒T&7=H&7 message-hex sieve ==")
+    """Hard: κ≡0 (mod 8) ⇒ T&7 = X&7; sieve messages whose tile matches H&7,
+    which works only if H = Fin(X) keeps X's low bits."""
+    print("\n== kaplow: κ≡0 mod 8 ⇒ T&7=X&7; sieve messages on H&7 ==")
     rng = random.Random(1316)
     M = 256 ** B
     true_ok = wrong_ok = usable = 0
@@ -4929,7 +4993,8 @@ def section_kaplow(B=3, N=5000):
         msg1 = n1.to_bytes(B, "big").hex()
         t1 = int(msg1[(w - 1) % len(msg1)], 16) & 7
         wrong_ok += 1 if t1 == want else 0
-    print(f"  B={B}: usable κ≡0 mod8 {usable}/{N}")
+    print(f"  B={B}: usable κ≡0 mod8 {usable}/{N}"
+          f"{' (κ mod 8 is never 0 at this B; see kapmod8)' if not usable else ''}")
     print(f"  P(true tile&7 match)={true_ok/max(usable,1):.3f};"
           f" P(wrong)={wrong_ok/max(usable,1):.3f} (ideal ~1/8)"
           f"  [{'sieve' if usable and wrong_ok/usable < 0.2 else 'weak'}]")
@@ -5013,30 +5078,27 @@ def section_mfreeze(B=2, trials=25):
 
 
 def section_tiledet(B=3, N=8000):
-    """Hard: predict last tile hex&7 from H&7 when κ even (message constraint)."""
+    """Hard: predict last tile hex&7 from H&7 when κ even (message constraint).
+    Exact for X = κ ⊕ T; a test of whether H = Fin(X) keeps it."""
     print("\n== tiledet: predict msg tile low3 from H when κ even ==")
     rng = random.Random(1319)
     M = 256 ** B
-    # Prior: P(κ even) high → predict tile&7 = H&7; measure accuracy
     correct = total = 0
     for _ in range(N):
         n0 = rng.randrange(M)
         H = H_of(n0, B)
         k = model_kappa(n0, B, B)
         if k & 1:
-            continue  # only when even (stronger: use &7==0 in kaplow)
+            continue
         total += 1
         msg = n0.to_bytes(B, "big").hex()
         w = len(format(H, "x"))
         true_t = int(msg[(w - 1) % len(msg)], 16) & 7
-        pred = H & 7  # if κ&7==0; weaker if only κ even: pred low bit only
-        # use full: if κ&7==0 pred=H&7 else skip already only even — check low bit
+        # κ≡0 mod 8 would fix all three low bits of X; otherwise only bit 0
         if (k & 7) == 0:
             correct += 1 if true_t == (H & 7) else 0
         else:
-            # κ even but not 0 mod8: only bit0 determined
             correct += 1 if (true_t & 1) == (H & 1) else 0
-            # count as partial — still increment for rate among even
     print(f"  B={B}: among even-κ ({total}/{N}): prediction accuracy {correct/max(total,1):.3f}"
           f"  [{'useful' if total and correct/total > 0.55 else 'weak'}]")
 
@@ -5070,6 +5132,8 @@ def section_leadcoll(B=3, t_bits=24, runs=20):
     ideal = math.sqrt(math.pi * (1 << t_bits) / 2)
     print(f"  B={B}, leading {t_bits} bits: avg {avg:.0f} (ideal≈{ideal:.0f});"
           f" ratio {avg/ideal:.2f}  [{'ok' if 0.5 < avg/ideal < 2 else 'odd'}]")
+    print("  (a digest printed without leading zeros starts with a 1 bit, so the leading")
+    print("   bits of any hash are not uniform; random numbers of these widths match too)")
 
 
 def section_defectproxy(B=3, N=5000, top=12):
@@ -5093,6 +5157,7 @@ def section_defectproxy(B=3, N=5000, top=12):
     ideal = 1.0 / (1 << top)
     print(f"  B={B}, top={top}: P(match)={rate:.6f} (ideal {ideal:.6f});"
           f" x{rate/max(ideal,1e-15):.2f}  [{'odd' if rate > 3*ideal else 'ok'}]")
+    print("  (the top bit is always 1 and widths cluster, so ~x2 is expected for any hash)")
 
 
 def section_periodH(B=3, N=8000):
@@ -5112,11 +5177,13 @@ def section_periodH(B=3, N=8000):
         same_h += 1 if ((Ha ^ Hb) % 255) == 0 else 0
     print(f"  B={B}: P(Δκ≡0 mod255)={same_k/n:.4f}; P(ΔH≡0 mod255)={same_h/n:.4f}"
           f" (ideal≈{1/255:.4f})")
-    print(f"  H-proxy [{'tracks κ' if abs(same_h - same_k)/max(n,1) < 0.01 else 'differs'}]")
+    print(f"  [{'both at the random rate' if abs(same_h - same_k)/max(n,1) < 0.01 else 'differs'}]"
+          " — a κ-side structure would push Δκ above 1/255")
 
 
 def section_kapmod8(B=3, N=40000):
-    """Easy: P(κ mod 8). When 0, tiledet/kaplow give full 3-bit T constraint."""
+    """Easy: P(κ mod 8).  When 0, X&7 = T&7 exactly (tiledet/kaplow ask
+    whether H shows it)."""
     print("\n== kapmod8: P(κ mod 8) histogram ==")
     rng = random.Random(1401)
     M = 256 ** B
@@ -5124,8 +5191,9 @@ def section_kapmod8(B=3, N=40000):
     for _ in range(N):
         hist[model_kappa(rng.randrange(M), B, B) & 7] += 1
     print(f"  B={B}, n={N}: {hist}")
-    print(f"  P(κ≡0 mod8)={hist[0]/N:.3f} (forces T&7=H&7);"
+    print(f"  P(κ≡0 mod8)={hist[0]/N:.3f} (would make X&7 = T&7);"
           f" P(even)={(hist[0]+hist[2]+hist[4]+hist[6])/N:.3f}")
+    print("  this is κ itself; lowend and low3hist show H&7 is uniform after the final mix")
 
 
 def section_alpha4dist(B=3, N=20000):
@@ -5171,6 +5239,7 @@ def section_widthmle(B=3, N=20000):
     leak = 4 - h_sum
     print(f"  B={B}: H(topNibble|width)≈{h_sum:.3f} bits (prior 4);"
           f" leak≈{leak:.3f}  [{'useful' if leak > 0.2 else 'weak'}]")
+    print("  this is the width leak; rankboth prices what it saves a search")
 
 
 def section_tileidx(B=3, N=20000):
@@ -5189,16 +5258,15 @@ def section_tileidx(B=3, N=20000):
         w = len(format(H, "x"))
         idx = (w - 1) % len(msg)
         idx_hist[idx] += 1
-        if (H & 7) == (int(msg[idx], 16) & 7) or (H & 1) == (int(msg[idx], 16) & 1):
-            # count low-bit agree (even-κ)
-            if (H & 1) == (int(msg[idx], 16) & 1):
-                agree += 1
+        if (H & 1) == (int(msg[idx], 16) & 1):
+            agree += 1
     print(f"  B={B}: index histogram {dict(sorted(idx_hist.items()))}")
-    print(f"  P(H&1==tile_bit)={agree/N:.3f} (expect high from even-κ)")
+    print(f"  P(H&1==tile_bit)={agree/N:.3f} (1 for X since κ is even; 0.5 if the final"
+          " mix hides it)")
 
 
 def section_h1pos(B=3, N=15000):
-    """Easy: P(H&1 == message bit i) for each i — locate the parity leak."""
+    """Easy: P(H&1 == message bit i) for each i — any fixed-position parity leak?"""
     print("\n== h1pos: P(H&1 == msgbit_i) by bit position ==")
     rng = random.Random(1405)
     M = 256 ** B
@@ -5232,7 +5300,10 @@ def section_jointphi7(B=3, N=30000):
     ent = -sum((c / N) * math.log2(c / N) for c in joint.values() if c)
     prior = math.log2(mod * 8)
     print(f"  B={B}: joint entropy {ent:.3f} / prior {prior:.3f};"
-          f" leak {prior - ent:.3f} bits  [{'leak' if prior - ent > 0.3 else 'weak'}]")
+          f" gap {prior - ent:.3f} bits")
+    print("  the prior assumes φ uniform, but digest widths cluster (see widthphi), so the")
+    print("  gap is φ's own shape, not message information (phasebias: H&7 is uniform in"
+          " every φ)")
 
 
 def section_stack3(B=2, trials=20):
@@ -5266,8 +5337,9 @@ def section_stack3(B=2, trials=20):
                 break
     avg = sum(costs) / max(len(costs), 1)
     bits = math.log2(max(blind / max(avg, 1), 1.0))
-    print(f"  B={B}: avg checks {avg:.0f} (blind {blind:.0f}); bits={bits:.2f}"
-          f"  [{'soft' if 2 <= bits < 8 else ('hard?' if bits >= 8 else 'no')}]")
+    print(f"  B={B}: avg checks {avg:.0f} (blind {blind:.0f}); bits={bits:.2f} by that count")
+    print(f"  [no shortcut: the score hashes all {M} candidates (H_of(n0)&7) before"
+          " ordering them, which is brute force]")
 
 
 def section_dTspace(B=3, N=5000):
@@ -5278,26 +5350,20 @@ def section_dTspace(B=3, N=5000):
     M = 256 ** B
     alpha = 0x10
     # For random x, observe dH; among 16 possible last-hex of x, how many
-    # are consistent with dH == dT under even-κ assumption (tile low3).
+    # are consistent with dH == dT, the even-κ law of X (deltaphase).
     surv = []
     for _ in range(N):
         x = rng.randrange(M)
         y = x ^ alpha
         dH = (H_of(x, B) ^ H_of(y, B)) & 7
-        # last hex of x and y differ in a structured way for α=0x10
-        # count how many g in 0..15 for last hex of x give tile Δ &7 == dH
-        # (approximate: last hex of msg)
         ok = 0
         msgx = x.to_bytes(B, "big").hex()
         msgy = y.to_bytes(B, "big").hex()
         wx = len(format(H_of(x, B), "x"))
         wy = len(format(H_of(y, B), "x"))
         ix, iy = (wx - 1) % len(msgx), (wy - 1) % len(msgy)
-        # brute last hex digit of x (nibble at ix) — 16 options via xor into n0
-        # simpler: check true pair satisfies and random last-nibble flips
         true_dT = (int(msgx[ix], 16) ^ int(msgy[iy], 16)) & 7
         for g in range(16):
-            # hypothetical: replace nibble ix with g
             dT = (g ^ int(msgy[iy], 16)) & 7
             if dT == dH:
                 ok += 1
@@ -5305,7 +5371,9 @@ def section_dTspace(B=3, N=5000):
     avg = sum(surv) / N
     print(f"  B={B}: mean last-hex options compatible with ΔH&7: {avg:.2f}/16"
           f" (ideal 2 if uniform Δ);"
-          f" bits cut≈{math.log2(max(16/avg,1)):.2f}")
+          f" bits cut≈{math.log2(max(16/avg,1)):.2f} if the law held on H")
+    print("  any 3-bit ΔH leaves 2 of 16 digits, so this is always ~3 bits; the cut is real")
+    print("  only if ΔH&7 = ΔT&7 on H, and deltaphase shows it is not (P ≈ 0.125)")
 
 
 def section_sticky10(B=2, t=12, pool_goal=40, trials_per=30):
@@ -5319,6 +5387,7 @@ def section_sticky10(B=2, t=12, pool_goal=40, trials_per=30):
         n0 = rng.randrange(M)
         pool.setdefault(low(H_of(n0, B), t), []).append(n0)
     pairs = [v[:2] for v in pool.values() if len(v) >= 2][:pool_goal]
+    selfp = sum(a == b for a, b in pairs)
     recon = trials = 0
     for a, b in pairs:
         for _ in range(trials_per):
@@ -5327,9 +5396,12 @@ def section_sticky10(B=2, t=12, pool_goal=40, trials_per=30):
                 recon += 1
     rate = recon / max(trials, 1)
     ideal = 1.0 / (1 << t)
+    floor = selfp / max(len(pairs), 1)
     print(f"  B={B}, t={t}: reconnect {100*rate:.3f}% vs {100*ideal:.4f}%;"
           f" x{rate/max(ideal,1e-15):.0f}"
-          f"  [{'sticky' if rate > 4*ideal else 'ok'}]")
+          f"  [{'sticky' if rate > floor + 4*ideal else 'ok'}]")
+    print(f"  {selfp} of {len(pairs)} seed pairs are one message drawn twice (always"
+          f" reconnect), so {100 * floor:.1f}% is the floor")
 
 
 def section_topcond(B=3, N=25000):
@@ -5426,16 +5498,18 @@ def section_shortLpar(B=8, L=1, train=6000, test=1000):
                 break
     frac = sum(ranks) / max(len(ranks), 1)
     bits = math.log2(max(0.5 / max(frac, 1e-12), 1.0001))
-    print(f"  L={L},B={B}: after {100*frac:.1f}% (~{bits:.2f} bits);"
-          f" [{'leak' if bits > 1 else 'weak'}]")
+    print(f"  L={L},B={B}: after {100*frac:.1f}% (~{bits:.2f} bits)")
+    print(f"  [memorized: training hashes {train:,} draws of the {256 ** L} messages, so the"
+          " table holds each digest;")
+    print("   that is brute force done in advance, not a shortcut]")
 
 
 def section_lawhist(B=3, N=10000):
-    """Med: confusion — P(ΔH&7 = d | ΔT&7 = d') under α=0x10 both-even."""
-    print("\n== lawhist: P(ΔH&7 | ΔT&7) under α=0x10 both-even ==")
+    """Med: confusion — P(ΔX&7 = d | ΔT&7 = d') under α=0x10 both-even.
+    This runs on X = κ ⊕ T, not on H (deltaphase tests H)."""
+    print("\n== lawhist: P(ΔX&7 | ΔT&7) under α=0x10 both-even (X, not H) ==")
     rng = random.Random(1413)
     M = 256 ** B
-    # diagonal mass vs off-diagonal
     diag = off = n = 0
     for _ in range(N):
         x = rng.randrange(M)
@@ -5443,21 +5517,22 @@ def section_lawhist(B=3, N=10000):
         kx, ky = model_kappa(x, B, B), model_kappa(y, B, B)
         if (kx % 2) or (ky % 2):
             continue
-        Hx = tile_xor(kx, x.to_bytes(B, "big").hex())
-        Hy = tile_xor(ky, y.to_bytes(B, "big").hex())
-        dH = (Hx ^ Hy) & 7
-        dT = ((Hx ^ kx) ^ (Hy ^ ky)) & 7
+        Xx = tile_xor(kx, x.to_bytes(B, "big").hex())
+        Xy = tile_xor(ky, y.to_bytes(B, "big").hex())
+        dX = (Xx ^ Xy) & 7
+        dT = ((Xx ^ kx) ^ (Xy ^ ky)) & 7
         n += 1
-        if dH == dT:
+        if dX == dT:
             diag += 1
         else:
             off += 1
-    print(f"  both-even n={n}: P(ΔH=ΔT)={diag/max(n,1):.4f} P(off)={off/max(n,1):.4f}"
+    print(f"  both-even n={n}: P(ΔX=ΔT)={diag/max(n,1):.4f} P(off)={off/max(n,1):.4f}"
           f"  [{'identity' if n and diag/n > 0.99 else 'noisy'}]")
 
 
 def section_mod8pre(B=2, trials=20):
-    """Hard: order preimage preferring tile&7==H&7 (κ≡0 mod8 prior)."""
+    """Hard: order preimage preferring tile&7==H&7 (right only if H were X
+    with κ≡0 mod 8; H = Fin(X))."""
     print("\n== mod8pre: preimage ordered by tile&7==H&7 ==")
     rng = random.Random(1414)
     M = 256 ** B
@@ -5492,7 +5567,8 @@ def section_mod8pre(B=2, trials=20):
 
 
 def section_doublepeel(B=3, N=2000):
-    """Hard: rank true message among 256 guesses of top 2 hex digits."""
+    """Hard: rank true message among 256 guesses of top 2 hex digits, scored
+    by κ̂ = tile ⊕ H (κ's shape only if H were X; H = Fin(X))."""
     print("\n== doublepeel: rank true among 256 top-2-hex guesses ==")
     rng = random.Random(1415)
     M = 256 ** B
@@ -5527,7 +5603,8 @@ def section_doublepeel(B=3, N=2000):
 
 
 def section_lawwalk(B=2, trials=30, budget=4000, W=24):
-    """Hard: flip α=2^k when predicted ΔH&7 matches need toward target."""
+    """Hard: flip α=2^k when predicted ΔH&7 matches need toward target.
+    The ΔT law holds on X; deltaphase shows it is chance on H."""
     print("\n== lawwalk: ΔH&7-law-guided walk to target ==")
     rng = random.Random(1416)
     M = 256 ** B
@@ -5540,7 +5617,7 @@ def section_lawwalk(B=2, trials=30, budget=4000, W=24):
         cur = rng.randrange(M)
         best = popcount(low(H_of(cur, B), W) ^ tgt)
         for _ in range(budget):
-            k = rng.randrange(4, nbits)  # prefer k>=4 where law holds
+            k = rng.randrange(4, nbits)  # k>=4: where the law holds on X
             alpha = 1 << k
             nxt = cur ^ alpha
             if nxt >= M:
@@ -5619,17 +5696,17 @@ def section_stackexh(B=2, trials=15):
                 break
     avg = sum(costs) / max(len(costs), 1)
     bits = math.log2(max(blind / max(avg, 1), 1.0))
-    print(f"  avg checks {avg:.0f} (blind {blind:.0f}); bits={bits:.2f}"
-          f"  [{'soft' if 2 <= bits < 8 else ('hard?' if bits >= 8 else 'no')}]")
+    print(f"  avg checks {avg:.0f} (blind {blind:.0f}); bits={bits:.2f} by that count")
+    print(f"  [no shortcut: the limb score hashes all {M} candidates before ordering them]")
 
 
 def section_freezelow3(B=2, trials=25):
-    """Hard: freeze last hex&7 from H&7; BF over residual message space."""
+    """Hard: freeze last hex&7 from H&7; BF over residual message space.
+    Sound only if H&7 = T&7, which would need H = X with κ≡0 mod 8."""
     print("\n== freezelow3: freeze last hex&7=H&7; BF residual ==")
     rng = random.Random(1418)
     M = 256 ** B
-    # Message hex length 2B; freeze last hex to values with &7 == H&7 → 2 of 16
-    # residual space ≈ M * 2/16 = M/8
+    # freezing 3 bits of the last hex digit leaves M/8 candidates
     blind = 0.5 * M
     costs = []
     miss = 0
@@ -5657,7 +5734,8 @@ def section_freezelow3(B=2, trials=25):
     bits = math.log2(max(blind / max(avg, 1), 1.0))
     print(f"  residual class size ~{M//8}; avg checks {avg:.0f}; miss {miss}/{trials};"
           f" bits={bits:.2f}  [{'soft' if bits >= 2 else 'no'}]")
-    print("  (unsound when κ≠0 mod8 — miss rate shows that)")
+    print("  (the freeze is a guess: H&7 is uniform after the final mix, so the true message")
+    print("   falls outside the class ~7/8 of the time, and the miss rate shows that)")
 
 
 def section_high12coll(B=3, runs=25):
@@ -5690,6 +5768,7 @@ def section_high12coll(B=3, runs=25):
     ideal = math.sqrt(math.pi * (1 << 12) / 2)
     print(f"  B={B}: avg {avg:.0f} (ideal≈{ideal:.0f}); ratio {avg/ideal:.2f}"
           f"  [{'ok' if 0.5 < avg/ideal < 2 else 'odd'}]")
+    print("  (the first hex digit is never 0, so a ratio a little under 1 is expected)")
 
 
 def section_samephase(B=3, t=12, N=15000):
